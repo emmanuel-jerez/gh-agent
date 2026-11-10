@@ -3,9 +3,12 @@ package cli
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gh-agent/internal/policy"
 )
 
 // fakeToken is assembled at runtime so this file doesn't trip secret scanners.
@@ -280,5 +283,178 @@ func TestUsageAndExitCodes(t *testing.T) {
 	} {
 		out, errOut, code := f.run(dir, nil, tc.args...)
 		expectCode(t, tc.code, out, errOut, code, strings.Join(tc.args, " "))
+	}
+}
+
+// loadToken's order for a user-level setup: the variable, then BWS through
+// this machine's BWS env file. A user-level token file is never read. A
+// system-managed setup reads only its own token file.
+func TestTokenSources(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("GH_AGENT_TOKEN", "")
+
+	// A stand-in bws that answers with one secret, or fails when told to.
+	bin := t.TempDir()
+	script := "#!/bin/sh\nif [ -e '" + filepath.Join(bin, "fail") + "' ]; then echo 'Error: network down' >&2; exit 1; fi\n" +
+		`printf '[{"key":"GH_AGENT_TOKEN","value":"token-from-bws"}]'` + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "bws"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	load := func() (string, string, error) {
+		a := &app{pol: policy.Default(), loc: policy.Location{Dir: filepath.Join(home, ".config", "gh-agent")}}
+		tok, err := a.loadToken()
+		return tok, a.tokenSource, err
+	}
+
+	if _, _, err := load(); err == nil || !strings.Contains(err.Error(), "no GitHub token is configured") {
+		t.Fatalf("with nothing configured, got %v", err)
+	}
+
+	// A token file left by an older gh-agent is ignored.
+	tokenFile := filepath.Join(home, ".config", "gh-agent", "token")
+	os.MkdirAll(filepath.Dir(tokenFile), 0o700)
+	os.WriteFile(tokenFile, []byte("token-from-file\n"), 0o600)
+	if tok, _, err := load(); err == nil || tok != "" || !strings.Contains(err.Error(), "no GitHub token is configured") {
+		t.Fatalf("a user-level token file must not be read: got %q, %v", tok, err)
+	}
+
+	envFile := filepath.Join(home, ".config", "bws", "gh-agent.env")
+	os.MkdirAll(filepath.Dir(envFile), 0o700)
+	os.WriteFile(envFile, []byte("export BWS_ACCESS_TOKEN='access'\n"), 0o600)
+	if tok, src, err := load(); err != nil || tok != "token-from-bws" || !strings.HasPrefix(src, bwsSourcePrefix) {
+		t.Fatalf("BWS: got %q from %q, %v", tok, src, err)
+	}
+
+	// Once BWS is set up, its failure is an error, not a silent fallback.
+	os.WriteFile(filepath.Join(bin, "fail"), nil, 0o600)
+	if tok, _, err := load(); err == nil || tok != "" || !strings.Contains(err.Error(), "network down") {
+		t.Fatalf("a BWS failure should be reported: got %q, %v", tok, err)
+	}
+
+	t.Setenv("GH_AGENT_TOKEN", "token-from-env")
+	if tok, src, err := load(); err != nil || tok != "token-from-env" || src != "GH_AGENT_TOKEN environment variable" {
+		t.Fatalf("the variable should win: got %q from %q, %v", tok, src, err)
+	}
+
+	// System-managed: the variable and BWS are both ignored.
+	os.Remove(filepath.Join(bin, "fail"))
+	systemDir := t.TempDir()
+	os.WriteFile(filepath.Join(systemDir, "token"), []byte("token-from-system\n"), 0o600)
+	a := &app{pol: policy.Default(), loc: policy.Location{Dir: systemDir, System: true}}
+	if tok, err := a.loadToken(); err != nil || tok != "token-from-system" {
+		t.Fatalf("system-managed setup: got %q, %v", tok, err)
+	}
+
+	// PR text must not be read from the BWS config directory either.
+	f := newFakeGitHub(t)
+	_, errOut, code := f.run(t.TempDir(), nil, "pr", "create", "--repo", "alice/demo", "--title", "A", "--body-file", envFile)
+	expectCode(t, exitDenied, "", errOut, code, "body-file from the BWS config dir")
+}
+
+func TestGitCredentialHelper(t *testing.T) {
+	newFakeGitHub(t) // points the audit log at a temporary directory
+	ask := func(operation, request string) (string, int) {
+		var out, errb strings.Builder
+		a := &app{stdout: &out, stderr: &errb, stdin: strings.NewReader(request), dir: t.TempDir(), token: "test-token", pol: policy.Default()}
+		code := a.run([]string{"auth", "git-credential", operation})
+		return out.String(), code
+	}
+	auditLines := func() int {
+		data, _ := os.ReadFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "gh-agent", "audit.log"))
+		return strings.Count(string(data), "\n")
+	}
+	for _, tc := range []struct {
+		name, operation, request, want string
+	}{
+		{"github over https", "get", "protocol=https\nhost=github.com\n\n", "username=x-access-token\npassword=test-token\n"},
+		{"path and extra keys are ignored", "get", "protocol=https\nhost=github.com\npath=alice/demo.git\nwwwauth[]=Basic\n", "username=x-access-token\npassword=test-token\n"},
+		{"another host gets nothing", "get", "protocol=https\nhost=gitlab.com\n\n", ""},
+		{"a lookalike host gets nothing", "get", "protocol=https\nhost=github.com.example.test\n\n", ""},
+		{"plain http gets nothing", "get", "protocol=http\nhost=github.com\n\n", ""},
+		{"an empty request gets nothing", "get", "", ""},
+		{"store is accepted and ignored", "store", "protocol=https\nhost=github.com\nusername=x\npassword=y\n\n", ""},
+		{"erase is accepted and ignored", "erase", "protocol=https\nhost=github.com\n\n", ""},
+	} {
+		before := auditLines()
+		got, code := ask(tc.operation, tc.request)
+		if code != exitOK || got != tc.want {
+			t.Errorf("%s: got %q (exit %d), want %q", tc.name, got, code, tc.want)
+		}
+		// Only "get" is recorded; git's routine store and erase calls are not.
+		wantLines := 0
+		if tc.operation == "get" {
+			wantLines = 1
+		}
+		if added := auditLines() - before; added != wantLines {
+			t.Errorf("%s: wrote %d audit line(s), want %d", tc.name, added, wantLines)
+		}
+	}
+}
+
+func TestSetupGit(t *testing.T) {
+	newFakeGitHub(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	// gitCmd points git away from the global config, so use plain git here:
+	// HOME is a temporary directory, and that is where --global writes.
+	git := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = home
+		out, _ := cmd.Output()
+		return strings.TrimRight(string(out), "\n")
+	}
+	// A helper configured for every host must stop answering for GitHub.
+	git("config", "--global", "credential.helper", "store")
+	run := func(args ...string) string {
+		var out, errb strings.Builder
+		a := &app{stdout: &out, stderr: &errb, stdin: strings.NewReader(""), dir: home, token: "test-token", pol: policy.Default()}
+		if code := a.run(args); code != exitOK {
+			t.Fatalf("%v: exit %d: %s", args, code, errb.String())
+		}
+		return out.String()
+	}
+	values := func(key string) string { return git("config", "--global", "--get-all", key) }
+	exe, _ := os.Executable()
+	wantHelpers := "\n!" + shellQuote(exe) + " auth git-credential"
+
+	for i := 0; i < 2; i++ { // twice: running it again must change nothing
+		run("auth", "setup-git")
+		if got := values("credential.https://github.com.helper"); got != wantHelpers {
+			t.Fatalf("run %d: helpers for github.com are %q, want %q", i+1, got, wantHelpers)
+		}
+	}
+	if got := values("credential.helper"); got != "store" {
+		t.Errorf("the helper for other hosts changed to %q", got)
+	}
+	if got := values("url.https://github.com/.insteadOf"); got != "" {
+		t.Errorf("SSH remotes were rewritten without --rewrite-ssh: %q", got)
+	}
+
+	for i := 0; i < 2; i++ {
+		run("auth", "setup-git", "--rewrite-ssh")
+		if got := values("url.https://github.com/.insteadOf"); got != "git@github.com:\nssh://git@github.com/" {
+			t.Fatalf("run %d: rewrite rules are %q", i+1, got)
+		}
+	}
+	// git itself must apply the rule to an SSH-style remote.
+	if got := git("ls-remote", "--get-url", "git@github.com:alice/demo.git"); got != "https://github.com/alice/demo.git" {
+		t.Errorf("git resolves the SSH remote to %q", got)
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		"/home/me/.local/bin/gh-agent": "/home/me/.local/bin/gh-agent",
+		"/Users/My Name/bin/gh-agent":  "'/Users/My Name/bin/gh-agent'",
+		"/tmp/it's/gh-agent":           `'/tmp/it'\''s/gh-agent'`,
+	} {
+		if got := shellQuote(in); got != want {
+			t.Errorf("shellQuote(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
