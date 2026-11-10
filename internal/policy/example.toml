@@ -1,0 +1,61 @@
+# gh-agent policy
+#
+# This file decides what agents may do through gh-agent. Anything not described
+# here is impossible through gh-agent: it has no generic API passthrough, and it
+# never sends DELETE requests. gh-agent only does things that need the GitHub API;
+# cloning, pushing, and branching are left to git, and the rulesets gh-agent adds
+# to new repositories are what keep those safe.
+#
+# Safer setup: put this file at /etc/gh-agent/policy.toml, owned by root and not
+# writable by the user the agent runs as. When that file exists, gh-agent uses it
+# and ignores ~/.config/gh-agent/policy.toml entirely.
+#
+# Unknown keys are errors, so a typo can never silently change access.
+
+# Repositories the agent may change, as OWNER/NAME globs.
+# "@me" is the GitHub user that owns the token. "*" matches anything.
+repos = ["@me/*"]
+
+# Extra repositories the agent may only read (view PRs, issues, checks).
+read_only_repos = []
+
+# Branches that can never be used as a pull request's head branch.
+# Each repository's real default branch is always protected as well.
+# Matching ignores case, and "*" also matches "/".
+protected_branches = [
+  "main", "master", "develop", "development", "trunk",
+  "release/*", "releases/*", "production", "prod", "staging", "gh-pages",
+]
+
+# Where new repositories may be created ("@me" or organization names).
+repo_create_owners = ["@me"]
+
+[capabilities]
+# read-only
+read                = true   # view repos, PRs, issues, CI checks
+# create
+repo_create_private = false  # create private repositories (token needs Administration: write)
+repo_create_public  = false  # create public repositories (pushed code becomes world-readable)
+pr_create           = true   # open pull requests
+pr_comment          = true   # comment on pull requests
+# modify
+pr_edit             = true   # edit PR title/body/base, draft/ready, add labels/reviewers/assignees
+pr_reopen           = true   # reopen closed pull requests
+repo_protect        = false  # add gh-agent's rulesets to existing repositories
+# reversible
+pr_close            = false  # close pull requests (they can be reopened)
+
+[repo_create]
+protect                  = true  # add GitHub rulesets to repositories gh-agent creates
+protect_all_branches     = true  # also block deleting or force-pushing *any* branch
+required_approvals       = 0     # approvals needed to merge into the default branch.
+                                 # Keep 0 if the agent uses your own GitHub account
+                                 # (you can't approve your own PRs). With a separate
+                                 # agent account, use 1 so only you can merge.
+read_only_workflow_token = true  # make Actions' GITHUB_TOKEN read-only by default
+secret_scanning          = true  # public repos: turn on secret scanning push protection
+
+[pr]
+# Appended to the body of every pull request gh-agent opens. Handy when the agent
+# acts through your own account, so you can tell its PRs apart.
+body_footer = ""

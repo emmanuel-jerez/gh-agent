@@ -1,0 +1,284 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// fakeToken is assembled at runtime so this file doesn't trip secret scanners.
+var fakeToken = "gh" + "p_" + "Zq8Lm2Xw5Rt9Kp3Vn7Bc1Hd4Fg6Js0Ay2UeT"
+
+func commitFile(t *testing.T, dir, name, content, msg string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, dir, "add", name)
+	mustGit(t, dir, "commit", "-q", "-m", msg)
+	return mustGit(t, dir, "rev-parse", "HEAD")
+}
+
+func expectCode(t *testing.T, want int, stdout, stderr string, got int, what string) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("%s: exit %d, want %d\nstdout: %s\nstderr: %s", what, got, want, stdout, stderr)
+	}
+}
+
+// setupClone creates alice/<name> with gh-agent and clones it with plain git, the
+// way an agent works: gh-agent for the API, git for everything git can do.
+func setupClone(t *testing.T, f *fakeGitHub, name string) string {
+	t.Helper()
+	work := t.TempDir()
+	if out, e, c := f.run(work, nil, "repo", "create", name); c != 0 {
+		t.Fatalf("repo create: %s %s", out, e)
+	}
+	clone := filepath.Join(work, name)
+	mustGit(t, work, "clone", "-q", "file://"+f.bare("alice", name), clone)
+	return clone
+}
+
+// pushBranch makes a branch with one commit and pushes it with plain git.
+func pushBranch(t *testing.T, clone, branch string) string {
+	t.Helper()
+	mustGit(t, clone, "switch", "-q", "-c", branch)
+	sha := commitFile(t, clone, branch+".txt", branch+"\n", "Work on "+branch)
+	mustGit(t, clone, "push", "-q", "-u", "origin", branch)
+	return sha
+}
+
+func TestWorkflow(t *testing.T) {
+	f := newFakeGitHub(t)
+	work := t.TempDir()
+
+	// Create a repository: private, initialized, with rulesets.
+	out, errOut, code := f.run(work, nil, "repo", "create", "demo", "--json")
+	expectCode(t, 0, out, errOut, code, "repo create")
+	rp := f.repo("alice", "demo")
+	if rp == nil || !rp.private {
+		t.Fatal("repository was not created as private")
+	}
+	if len(rp.rulesets) != 2 || !rp.workflowRead {
+		t.Fatalf("protections not applied: rulesets=%v workflowRead=%v", rp.rulesets, rp.workflowRead)
+	}
+	if f.refSHA("alice", "demo", "main") == "" {
+		t.Fatal("repository has no initial commit")
+	}
+
+	// Public repositories are off by default, and nothing is sent to GitHub.
+	_, errOut, code = f.run(work, nil, "repo", "create", "open-demo", "--public")
+	expectCode(t, exitDenied, "", errOut, code, "public repo create")
+	if f.repo("alice", "open-demo") != nil || f.sawRequest("POST /user/repos") && len(f.repos) != 1 {
+		t.Fatal("public repository was created")
+	}
+
+	clone := filepath.Join(work, "demo")
+	mustGit(t, work, "clone", "-q", "file://"+f.bare("alice", "demo"), clone)
+
+	// A PR can't come from the default branch, and the head must be pushed.
+	_, errOut, code = f.run(clone, nil, "pr", "create", "--title", "From main")
+	expectCode(t, exitDenied, "", errOut, code, "pr create from main")
+	mustGit(t, clone, "switch", "-q", "-c", "feat/hello")
+	commitFile(t, clone, "hello.txt", "hello\n", "Add hello")
+	_, errOut, code = f.run(clone, nil, "pr", "create", "--title", "Hello")
+	expectCode(t, exitError, "", errOut, code, "pr create before pushing")
+	if !strings.Contains(errOut, "git push") {
+		t.Errorf("should tell the agent to push with git: %s", errOut)
+	}
+	mustGit(t, clone, "push", "-q", "-u", "origin", "feat/hello")
+
+	// Open a PR, and don't duplicate it.
+	out, errOut, code = f.run(clone, nil, "pr", "create", "--title", "Hello", "--body", "Adds hello", "--label", "agent")
+	expectCode(t, 0, out, errOut, code, "pr create")
+	out, errOut, code = f.run(clone, nil, "pr", "create", "--title", "Hello again")
+	expectCode(t, 0, out, errOut, code, "pr create (duplicate)")
+	if len(rp.pulls) != 1 || !strings.Contains(out, "already exists") {
+		t.Fatalf("want exactly one PR, got %d; out=%s", len(rp.pulls), out)
+	}
+	pr := rp.pulls[0]
+	if pr.Head != "feat/hello" || pr.Base != "main" || len(pr.Labels) != 1 {
+		t.Fatalf("unexpected PR: %+v", pr)
+	}
+
+	// Edit it.
+	out, errOut, code = f.run(clone, nil, "pr", "edit", "--title", "Hello 2", "--append-body", "More detail")
+	expectCode(t, 0, out, errOut, code, "pr edit")
+	if pr.Title != "Hello 2" || pr.Body != "Adds hello\n\nMore detail" {
+		t.Fatalf("edit not applied: %+v", pr)
+	}
+	out, errOut, code = f.run(clone, nil, "pr", "draft")
+	expectCode(t, 0, out, errOut, code, "pr draft")
+	if !pr.Draft {
+		t.Fatal("PR should be a draft")
+	}
+	out, errOut, code = f.run(clone, nil, "pr", "ready", "1")
+	expectCode(t, 0, out, errOut, code, "pr ready")
+	if pr.Draft {
+		t.Fatal("PR should be ready")
+	}
+	out, errOut, code = f.run(clone, nil, "pr", "comment", "--body", "Ready for review")
+	expectCode(t, 0, out, errOut, code, "pr comment")
+	if len(rp.comments) != 1 {
+		t.Fatal("comment not posted")
+	}
+
+	// Closing is off by default; it is a capability a human can turn on.
+	_, errOut, code = f.run(clone, nil, "pr", "close")
+	expectCode(t, exitDenied, "", errOut, code, "pr close")
+	if pr.State != "open" {
+		t.Fatal("PR was closed")
+	}
+	closer := testPolicy()
+	closer.Capabilities["pr_close"] = true
+	out, errOut, code = f.run(clone, closer, "pr", "close", "1")
+	expectCode(t, 0, out, errOut, code, "pr close (allowed)")
+	out, errOut, code = f.run(clone, nil, "pr", "reopen", "1")
+	expectCode(t, 0, out, errOut, code, "pr reopen")
+	if pr.State != "open" {
+		t.Fatal("PR was not reopened")
+	}
+
+	// Read-only views.
+	out, errOut, code = f.run(clone, nil, "pr", "checks", "--json")
+	expectCode(t, 0, out, errOut, code, "pr checks")
+	var checks struct{ Overall string }
+	json.Unmarshal([]byte(out), &checks)
+	if checks.Overall != "success" {
+		t.Errorf("checks overall = %q", checks.Overall)
+	}
+	out, errOut, code = f.run(clone, nil, "status", "--json")
+	expectCode(t, 0, out, errOut, code, "status")
+	var st statusResult
+	json.Unmarshal([]byte(out), &st)
+	if st.Sync != "up-to-date" || st.PR == nil || st.PR.Number != 1 || st.Protected || len(st.Rulesets) != 2 {
+		t.Errorf("unexpected status: %+v", st)
+	}
+	commitFile(t, clone, "more.txt", "more\n", "More")
+	out, _, _ = f.run(clone, nil, "status", "--json")
+	json.Unmarshal([]byte(out), &st)
+	if st.Sync != "ahead" {
+		t.Errorf("sync after a local commit = %q, want ahead", st.Sync)
+	}
+	mustGit(t, clone, "switch", "-q", "main")
+	out, _, _ = f.run(clone, nil, "status", "--json")
+	json.Unmarshal([]byte(out), &st)
+	if !st.Protected {
+		t.Error("status should flag main as protected")
+	}
+	out, _, _ = f.run(clone, nil, "issue", "list", "--json")
+	if !strings.Contains(out, "A real issue") || strings.Contains(out, "A PR") {
+		t.Errorf("issue list should show issues only: %s", out)
+	}
+	for _, args := range [][]string{{"pr", "view", "1", "--comments"}, {"pr", "list"}, {"pr", "diff", "1"}, {"issue", "list"}, {"repo", "view"}, {"repo", "list"}, {"policy"}, {"policy", "endpoints"}} {
+		out, errOut, code = f.run(clone, nil, args...)
+		expectCode(t, 0, out, errOut, code, strings.Join(args, " "))
+	}
+}
+
+// Anything git can do itself is not part of gh-agent.
+func TestGitOperationsAreNotCommands(t *testing.T) {
+	f := newFakeGitHub(t)
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"push"}, {"fetch"}, {"clone", "alice/demo"},
+		{"branch", "create", "x"}, {"branch", "list"},
+		{"repo", "create", "demo", "--source", "."},
+	} {
+		out, errOut, code := f.run(dir, nil, args...)
+		expectCode(t, exitUsage, out, errOut, code, strings.Join(args, " "))
+	}
+	for _, e := range f.requests {
+		if strings.HasPrefix(e, "POST") || strings.HasPrefix(e, "PATCH") || strings.HasPrefix(e, "PUT") {
+			t.Fatalf("a removed command sent %s", e)
+		}
+	}
+}
+
+func TestPRChecksFallsBackToActionsRuns(t *testing.T) {
+	f := newFakeGitHub(t)
+	f.fineGrained = true
+	clone := setupClone(t, f, "demo")
+	pushBranch(t, clone, "feat")
+	f.run(clone, nil, "pr", "create", "--title", "A")
+	out, errOut, code := f.run(clone, nil, "pr", "checks", "--json")
+	expectCode(t, 0, out, errOut, code, "pr checks (fine-grained)")
+	var res struct {
+		Overall string
+		Checks  []checkResult
+	}
+	json.Unmarshal([]byte(out), &res)
+	if res.Overall != "failure" || len(res.Checks) != 1 || res.Checks[0].Name != "CI" {
+		t.Errorf("expected the failing Actions run to be reported, got %s", out)
+	}
+}
+
+func TestTextChecksAndReadOnlyGraphQL(t *testing.T) {
+	f := newFakeGitHub(t)
+	clone := setupClone(t, f, "demo")
+	pushBranch(t, clone, "feat")
+
+	_, errOut, code := f.run(clone, nil, "pr", "create", "--title", "A", "--body", "debug output:\nGH_TOKEN="+fakeToken)
+	expectCode(t, exitDenied, "", errOut, code, "pr body with a token")
+	if len(f.repo("alice", "demo").pulls) != 0 {
+		t.Fatal("PR was created")
+	}
+	auditLog, _ := os.ReadFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "gh-agent", "audit.log"))
+	if len(auditLog) == 0 || strings.Contains(string(auditLog), fakeToken) {
+		t.Errorf("audit log should exist and redact the token")
+	}
+
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	os.MkdirAll(filepath.Join(cfg, "gh-agent"), 0o700)
+	os.WriteFile(filepath.Join(cfg, "gh-agent", "token"), []byte("not-a-real-token\n"), 0o600)
+	_, errOut, code = f.run(clone, nil, "pr", "create", "--title", "A", "--body-file", filepath.Join(cfg, "gh-agent", "token"))
+	expectCode(t, exitDenied, "", errOut, code, "body-file from gh-agent's config dir")
+
+	// Draft/ready on a read-only repository is refused.
+	out, errOut, code := f.run(clone, nil, "pr", "create", "--title", "A", "--draft")
+	expectCode(t, 0, out, errOut, code, "pr create")
+	ro := testPolicy()
+	ro.Repos = []string{"alice/other"}
+	ro.ReadOnlyRepos = []string{"alice/demo"}
+	_, errOut, code = f.run(clone, ro, "pr", "ready", "1")
+	expectCode(t, exitDenied, "", errOut, code, "pr ready on a read-only repo")
+	if !f.repo("alice", "demo").pulls[0].Draft {
+		t.Fatal("draft state changed on a read-only repo")
+	}
+}
+
+func TestAppendBodyOnlyChecksNewText(t *testing.T) {
+	f := newFakeGitHub(t)
+	clone := setupClone(t, f, "demo")
+	pushBranch(t, clone, "feat")
+	f.run(clone, nil, "pr", "create", "--title", "A", "--body", "start")
+	// A human edited the body to include something token-shaped.
+	f.repo("alice", "demo").pulls[0].Body = "example: " + fakeToken
+	out, errOut, code := f.run(clone, nil, "pr", "edit", "--append-body", "progress update")
+	expectCode(t, 0, out, errOut, code, "append to a body that already has a token-like string")
+	out, errOut, code = f.run(clone, nil, "pr", "list", "-L", "0", "--json")
+	expectCode(t, 0, out, errOut, code, "pr list -L 0")
+}
+
+func TestUsageAndExitCodes(t *testing.T) {
+	f := newFakeGitHub(t)
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		args []string
+		code int
+	}{
+		{[]string{"nonsense"}, exitUsage},
+		{[]string{"pr", "create"}, exitUsage},
+		{[]string{"repo", "create"}, exitUsage},
+		{[]string{"pr", "view", "abc", "--repo", "alice/demo"}, exitUsage},
+		{[]string{"--version"}, exitOK},
+	} {
+		out, errOut, code := f.run(dir, nil, tc.args...)
+		expectCode(t, tc.code, out, errOut, code, strings.Join(tc.args, " "))
+	}
+}
