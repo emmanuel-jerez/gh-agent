@@ -1,8 +1,9 @@
 // Package gitx reads the local git repository gh-agent is run from, so commands
 // can default to the current branch and the "origin" remote.
 //
-// gh-agent never uses git to talk to GitHub. Everything here is local and
-// read-only, and git never sees gh-agent's token.
+// gh-agent never uses git to talk to GitHub. Everything here is local, and
+// read-only apart from `gh-agent auth setup-git`, which edits the user's global
+// git configuration so git asks gh-agent for the token.
 package gitx
 
 import (

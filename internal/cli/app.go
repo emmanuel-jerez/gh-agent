@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"gh-agent/internal/audit"
+	"gh-agent/internal/bws"
 	"gh-agent/internal/github"
 	"gh-agent/internal/gitx"
 	"gh-agent/internal/guard"
@@ -42,7 +43,9 @@ type app struct {
 
 	apiBase string
 	gitBase string
-	token   string // injected by tests; otherwise loaded from disk or env
+	token   string // injected by tests; otherwise loaded from env or BWS
+	// skipAudit is set by commands that did nothing worth recording.
+	skipAudit bool
 
 	pol         *policy.Policy
 	loc         policy.Location
@@ -87,7 +90,7 @@ func (a *app) run(args []string) int {
 		code, outcome = a.report(err)
 		detail = err.Error()
 	}
-	if name != "gh-agent" && !strings.HasPrefix(name, "gh-agent help") {
+	if name != "gh-agent" && !strings.HasPrefix(name, "gh-agent help") && !a.skipAudit {
 		audit.Log(a.loc.System, audit.Entry{Command: name, Args: append([]string(nil), args...), Repo: a.auditRepo, Outcome: outcome, Detail: detail})
 	}
 	return code
@@ -142,7 +145,7 @@ func hintFor(err error) string {
 	msg := strings.ToLower(ae.Message)
 	switch {
 	case ae.Status == 401:
-		return "the token is invalid or expired; a human needs to run `gh-agent auth login` with a new one"
+		return "the token is invalid or expired; a human needs to replace the " + tokenSecret + " secret in BWS with a new one"
 	case ae.Status == 403 && strings.Contains(msg, "not accessible"):
 		return "the token is missing a permission for this action; run `gh-agent doctor`"
 	case ae.Status == 403 && strings.Contains(msg, "rate limit"):
@@ -241,6 +244,19 @@ func (a *app) require(c policy.Capability) error {
 	return deny(fmt.Sprintf("capability %q is turned off (%s)", c, summary), "run `gh-agent policy` to see what is allowed; a human can change it in the policy file")
 }
 
+// tokenSecret is the name of the BWS secret, and of the environment variable,
+// that holds gh-agent's GitHub token.
+const tokenSecret = "GH_AGENT_TOKEN"
+
+// bwsSourcePrefix starts tokenSource when the token came from BWS.
+const bwsSourcePrefix = "Bitwarden Secrets Manager"
+
+// loadToken finds gh-agent's GitHub token. A user-level setup looks in the
+// GH_AGENT_TOKEN variable, then in Bitwarden Secrets Manager using this
+// machine's BWS env file. There is no user-level token file: BWS is the one
+// supported place to keep the token. A system-managed setup reads only its
+// own root-written token file, because the variable and the env file are both
+// under the control of the user gh-agent is meant to constrain.
 func (a *app) loadToken() (string, error) {
 	if a.token != "" {
 		a.tokenSource = "injected"
@@ -250,15 +266,32 @@ func (a *app) loadToken() (string, error) {
 		return "", err
 	}
 	if !a.loc.System {
-		if t := strings.TrimSpace(os.Getenv("GH_AGENT_TOKEN")); t != "" {
-			a.tokenSource = "GH_AGENT_TOKEN environment variable"
+		if t := strings.TrimSpace(os.Getenv(tokenSecret)); t != "" {
+			a.tokenSource = tokenSecret + " environment variable"
 			return t, nil
 		}
+		envFile, err := bws.EnvFile()
+		if err != nil {
+			return "", err
+		}
+		if _, err := os.Stat(envFile); errors.Is(err, os.ErrNotExist) {
+			return "", &hintError{"no GitHub token is configured", "a human puts this machine's BWS access token in " + envFile + " and stores gh-agent's GitHub token in BWS as " + tokenSecret + " (see README)"}
+		}
+		t, err := bws.Fetch(context.Background(), envFile, tokenSecret)
+		var be *bws.Error
+		if errors.As(err, &be) {
+			return "", &hintError{be.Msg, be.Hint}
+		}
+		if err != nil {
+			return "", err
+		}
+		a.tokenSource = bwsSourcePrefix + " (machine account in " + envFile + ")"
+		return t, nil
 	}
 	path := a.loc.TokenPath()
 	fi, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", &hintError{"no GitHub token is configured", "a human needs to create a fine-grained token (see README) and run `gh-agent auth login`"}
+		return "", &hintError{"no GitHub token is configured", "a human with root access must write " + path}
 	}
 	if err != nil {
 		return "", fmt.Errorf("reading token: %w", err)
@@ -364,12 +397,16 @@ func refuseConfigFile(file, dir string) error {
 	if d, err := policy.UserDir(); err == nil {
 		roots = append(roots, d)
 	}
+	// The BWS env files hold access tokens that can fetch gh-agent's token.
+	if d, err := bws.ConfigDir(); err == nil {
+		roots = append(roots, d)
+	}
 	for _, root := range roots {
 		if r, err := filepath.EvalSymlinks(root); err == nil {
 			root = r
 		}
 		if abs == root || strings.HasPrefix(abs, root+string(filepath.Separator)) {
-			return deny("gh-agent will not read files from its own configuration directory", "")
+			return deny("gh-agent will not read files from its own or BWS's configuration directory", "")
 		}
 	}
 	return nil

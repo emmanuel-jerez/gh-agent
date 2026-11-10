@@ -27,15 +27,78 @@ they're sent. Every invocation is appended to `~/.local/state/gh-agent/audit.log
 
 ```sh
 ./install.sh                 # builds ./bin/gh-agent and copies it to ~/.local/bin/gh-agent (or: make install)
-gh-agent auth login               # paste gh-agent's fine-grained token (see below)
+editor ~/.config/bws/gh-agent.env # this machine's BWS access token (see below)
 gh-agent doctor                   # checks the setup and looks for ways around gh-agent
 gh-agent policy                   # shows what's allowed
 gh-agent policy init              # optional: writes ~/.config/gh-agent/policy.toml to edit
 ```
 
-### Two credentials, each narrow
+### The token comes from Bitwarden Secrets Manager
 
-**gh-agent's token** (for the API). Create a fine-grained personal access token at
+gh-agent expects the BWS workflow. Its GitHub token is stored once, in
+Bitwarden Secrets Manager, and gh-agent fetches it on every run. The token is
+never written to the machine, and rotating it in Bitwarden updates every
+machine at once. gh-agent runs on Linux and macOS.
+
+In Bitwarden, once:
+
+1. Create a project for gh-agent and a secret in it named exactly
+   `GH_AGENT_TOKEN`, holding gh-agent's fine-grained token (next section).
+2. Create a machine account that can read only that project.
+
+On each machine:
+
+1. Install the `bws` CLI and put it on `PATH`. bws-agent's installer does this.
+2. Create an access token for the machine account and store it, mode 600, in
+   `~/.config/bws/gh-agent.env`:
+
+   ```sh
+   mkdir -p ~/.config/bws
+   install -m 600 /dev/null ~/.config/bws/gh-agent.env
+   editor ~/.config/bws/gh-agent.env   # export BWS_ACCESS_TOKEN=...
+   ```
+
+   Use one access token per machine, so one machine can be revoked alone.
+3. Run `gh-agent auth status`. It should name your GitHub account and say the
+   token is from Bitwarden Secrets Manager.
+
+Only `BWS_*` lines in that file are read, as literal values. gh-agent hands
+them to `bws` through its environment and ignores any `BWS_*` variable already
+set in the shell, so the lookup always uses this file's account.
+
+Where gh-agent looks for its token, in order:
+
+1. the `GH_AGENT_TOKEN` environment variable, for a one-off run with a
+   different token;
+2. Bitwarden Secrets Manager, through `~/.config/bws/gh-agent.env`.
+
+There is no token file and no `gh-agent auth login`. A machine without the BWS
+env file has no token, and a BWS failure is an error.
+
+Each run makes one request to Bitwarden before it talks to GitHub.
+
+### One token for the API and for git
+
+gh-agent works like the GitHub CLI here: the one token it is set up with serves
+both its own API calls and git. After `gh-agent auth setup-git`, git asks
+gh-agent for that token whenever it talks to `https://github.com`, so clone,
+fetch, pull, and push work in every repository on the machine.
+
+```sh
+gh-agent auth setup-git                # once per machine
+gh-agent auth setup-git --rewrite-ssh  # also send git@github.com: remotes over HTTPS
+```
+
+`setup-git` edits the global git configuration (`~/.gitconfig`). It replaces
+any credential helper configured for `https://github.com` and leaves other
+hosts alone. To undo it:
+`git config --global --unset-all credential.https://github.com.helper`.
+Git gets the token over HTTPS for `github.com` only. Remotes written as
+`git@github.com:OWNER/NAME` keep using SSH keys unless you pass
+`--rewrite-ssh`. Nothing is written to disk: git asks again on every network
+operation, which adds one request to Bitwarden each time.
+
+Create a fine-grained personal access token at
 <https://github.com/settings/personal-access-tokens/new>:
 
 - **Expiration:** 30–90 days.
@@ -43,7 +106,10 @@ gh-agent policy init              # optional: writes ~/.config/gh-agent/policy.t
   repos you create later are covered without editing the token.
 - **Repository permissions:**
   - Metadata: read (always required)
-  - Contents: **read only**. gh-agent never writes code; git does that.
+  - Contents: **read and write**, so git can push. With read only, clone,
+    fetch, and pull still work and every push is refused.
+  - **Workflows: no access.** GitHub then rejects any push that changes
+    `.github/workflows/`, so a pushed workflow can't run with the repo's secrets.
   - Pull requests: **read and write**
   - Issues: read (`gh-agent issue …`)
   - Commit statuses: read, and Actions: read (`gh-agent pr checks`; fine-grained
@@ -57,17 +123,16 @@ gh-agent policy init              # optional: writes ~/.config/gh-agent/policy.t
     gh-agent never does that, but a leaked token could.
   - Everything else: no access.
 
-**git's credential** (for pushing). Give git its own fine-grained token,
-stored in a git credential helper, with only:
+Know what one token means. gh-agent's commands still cannot merge, commit, or
+delete, because there is no code for it. The token itself can do whatever its
+permissions allow: with Contents and Pull requests both writable, someone who
+holds the raw token can merge a pull request or commit through the API. What
+limits that is on GitHub's side: the rulesets, and a separate agent account
+(see "Keeping agents off `main`").
 
-- Metadata: read
-- Contents: **read and write**
-- **Workflows: no access.** GitHub then rejects any push that changes
-  `.github/workflows/`, so a pushed workflow can't run with the repo's secrets.
-
-Keep these as two separate tokens, so neither one alone can do both jobs.
-gh-agent never reads `gh`'s token, `GH_TOKEN`, or git's credentials. If GitHub says
-a permission is missing, gh-agent shows the exact permission GitHub asked for.
+gh-agent never reads `gh`'s token, `GH_TOKEN`, or git's other credentials. If
+GitHub says a permission is missing, gh-agent shows the exact permission GitHub
+asked for.
 
 ## How agents use it
 
@@ -175,13 +240,14 @@ Limits to know:
 |---|---|---|
 | gh-agent's commands, policy, and guard | Accidental or over-eager API actions (merging, deleting, settings) through gh-agent | An agent that uses some other credential |
 | GitHub rulesets | Force-push, branch deletion, direct pushes to `main`, from any tool | Someone with admin on the repo editing the rulesets (your own account is admin) |
-| Narrow tokens | Workflow pushes (git's token lacks Workflows); code writes through gh-agent (gh-agent's token is read-only on contents) | — enforced by GitHub |
+| Narrow token | Workflow pushes (the token lacks Workflows); anything outside its repositories and permissions | Merging or committing through the raw API when Contents and Pull requests are both writable |
 | Separate agent account (Write role) | Merging without you, changing rulesets or settings | — enforced by GitHub |
 | Token isolation | The agent using gh-agent's token directly | — |
 
-**Token isolation caveat.** gh-agent's token lives in `~/.config/gh-agent/token`,
-readable by your user. An agent running as your user could read it and call
-the API with `curl`, skipping gh-agent's checks. Agents sometimes do exactly that
+**Token isolation caveat.** gh-agent's token is not stored on the machine, but
+the BWS access token that fetches it lives in `~/.config/bws/gh-agent.env`,
+readable by your user. An agent running as your user could read it, fetch the
+GitHub token, and call the API with `curl`, skipping gh-agent's checks. Agents sometimes do exactly that
 when a tool refuses them, just to finish the task. GitHub-side protections
 (narrow tokens, rulesets, separate account) still hold in that case. `gh-agent
 doctor` says this plainly, and also looks for other routes to the API: `gh`,
@@ -189,12 +255,13 @@ doctor` says this plainly, and also looks for other routes to the API: `gh`,
 
 Hardening steps, roughly in order of effort:
 
-1. Get `gh-agent doctor` clean: no `gh` login, no `GH_TOKEN`, and give git only a
-   narrow token (above) rather than SSH keys tied to your account.
+1. Get `gh-agent doctor` clean: no `gh` login, no `GH_TOKEN`, and let git use
+   gh-agent's token (`gh-agent auth setup-git`) rather than SSH keys tied to
+   your account.
 2. Make the policy root-owned: `sudo mkdir -p /etc/gh-agent && sudo cp
    ~/.config/gh-agent/policy.toml /etc/gh-agent/`. When `/etc/gh-agent/policy.toml` exists,
    gh-agent uses only it and `/etc/gh-agent/token`, ignoring per-user files, env vars,
-   and flags, so agents can't grant themselves capabilities. The token file
+   BWS, and flags, so agents can't grant themselves capabilities. The token file
    must still be owned by your user (mode 600), so this protects the policy,
    not the token.
 3. Use a separate GitHub account for the agent (see above).
@@ -210,7 +277,7 @@ are prefix rules, not a security boundary:
     "deny":  ["Bash(gh:*)", "Bash(git push --force:*)", "Bash(git push -f:*)",
               "Bash(git push origin --delete:*)", "Bash(git reset --hard:*)",
               "Bash(git clean:*)", "Bash(git branch -D:*)",
-              "Read(~/.config/gh-agent/**)"] } }
+              "Read(~/.config/gh-agent/**)", "Read(~/.config/bws/**)"] } }
 ```
 
 ## Policy and growing trust
@@ -266,6 +333,7 @@ go test ./...   # unit tests + an end-to-end suite against a fake GitHub API,
 ```
 
 Code map: `internal/guard` (the allowlist; start here when reviewing),
-`internal/policy`, `internal/github` (REST client), `internal/gitx` (local,
+`internal/policy`, `internal/bws` (fetches the token from Bitwarden Secrets
+Manager), `internal/github` (REST client), `internal/gitx` (local,
 read-only git lookups), `internal/secrets` (credential detection for PR text
 and the audit log), `internal/cli` (commands).

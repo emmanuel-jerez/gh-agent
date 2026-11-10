@@ -12,7 +12,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
-	"golang.org/x/term"
 
 	"gh-agent/internal/audit"
 	"gh-agent/internal/github"
@@ -157,70 +156,7 @@ func newPolicyCmd(a *app) *cobra.Command {
 // ---- auth ----
 
 func newAuthCmd(a *app) *cobra.Command {
-	cmd := &cobra.Command{Use: "auth", Short: "Store and inspect the GitHub token gh-agent uses"}
-	cmd.AddCommand(&cobra.Command{
-		Use:   "login",
-		Short: "Save a GitHub token (read from the terminal or stdin) for gh-agent",
-		Long: `Save a GitHub token to ~/.config/gh-agent/token (mode 0600). Paste it when asked,
-or pipe it in: gh-agent auth login < token.txt
-
-Use a fine-grained personal access token limited to what gh-agent needs; see the
-README for the exact permissions. gh-agent never reads gh's token or GH_TOKEN.`,
-		Args: wrapArgs(cobra.NoArgs),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, err := a.policy(); err != nil {
-				return err
-			}
-			if a.loc.System {
-				return &hintError{"the configuration is system-managed", "a human with root access must write " + a.loc.TokenPath()}
-			}
-			var raw string
-			if f, ok := a.stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-				fmt.Fprint(a.stderr, "Paste the GitHub token (input is hidden): ")
-				b, err := term.ReadPassword(int(f.Fd()))
-				fmt.Fprintln(a.stderr)
-				if err != nil {
-					return err
-				}
-				raw = string(b)
-			} else {
-				line, err := bufio.NewReader(io.LimitReader(a.stdin, 4096)).ReadString('\n')
-				if err != nil && !errors.Is(err, io.EOF) {
-					return err
-				}
-				raw = line
-			}
-			tok := strings.TrimSpace(raw)
-			if tok == "" || strings.ContainsAny(tok, " \t\r\n") {
-				return &usageError{errors.New("that doesn't look like a token")}
-			}
-			c, err := github.New(a.apiBase, tok, policy.Default(), Version)
-			if err != nil {
-				return err
-			}
-			ti, err := c.TokenInfo(cmd.Context())
-			if err != nil {
-				return fmt.Errorf("GitHub rejected the token: %w", err)
-			}
-			path := a.loc.TokenPath()
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				return err
-			}
-			if err := os.WriteFile(path, []byte(tok+"\n"), 0o600); err != nil {
-				return err
-			}
-			if err := os.Chmod(path, 0o600); err != nil {
-				return err
-			}
-			return a.emit(map[string]any{"path": path, "login": ti.Login}, func(w io.Writer) {
-				fmt.Fprintf(w, "Saved token for %s to %s\n", ti.Login, path)
-				for _, s := range tokenWarnings(tok, ti) {
-					fmt.Fprintf(w, "  ! %s\n", s)
-				}
-				fmt.Fprintln(w, "Run `gh-agent doctor` to check the rest of the setup.")
-			})
-		},
-	})
+	cmd := &cobra.Command{Use: "auth", Short: "Inspect the GitHub token gh-agent uses, and let git use it"}
 	cmd.AddCommand(&cobra.Command{
 		Use:   "status",
 		Short: "Show which GitHub account the token belongs to",
@@ -251,7 +187,130 @@ README for the exact permissions. gh-agent never reads gh's token or GH_TOKEN.`,
 			})
 		},
 	})
+	cmd.AddCommand(newGitCredentialCmd(a), newSetupGitCmd(a))
 	return cmd
+}
+
+// Git is given gh-agent's token only for this host over HTTPS.
+const (
+	gitCredentialHost = "github.com"
+	gitCredentialURL  = "https://" + gitCredentialHost
+	gitCredentialUser = "x-access-token"
+	gitCredentialArgs = "auth git-credential"
+)
+
+// newGitCredentialCmd implements git's credential helper protocol
+// (gitcredentials(7)). Git runs it with one operation and a description of
+// the remote on stdin. Only "get" for https://github.com is answered.
+func newGitCredentialCmd(a *app) *cobra.Command {
+	return &cobra.Command{
+		Use:    "git-credential {get|store|erase}",
+		Short:  "Credential helper that gives git gh-agent's token for " + gitCredentialURL,
+		Hidden: true,
+		Args:   wrapArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// The token lives in BWS, so there is nothing to store or erase.
+			// The protocol asks helpers to ignore operations they don't know.
+			// Git calls "store" after every successful request; recording
+			// those would bury the "get" lines that show a token handed out.
+			if args[0] != "get" {
+				a.skipAudit = true
+				return nil
+			}
+			req := map[string]string{}
+			sc := bufio.NewScanner(io.LimitReader(a.stdin, 64<<10))
+			for sc.Scan() {
+				if sc.Text() == "" {
+					break
+				}
+				if k, v, ok := strings.Cut(sc.Text(), "="); ok {
+					req[k] = v
+				}
+			}
+			if req["protocol"] != "https" || req["host"] != gitCredentialHost {
+				return nil
+			}
+			tok, err := a.loadToken()
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(a.stdout, "username=%s\npassword=%s\n", gitCredentialUser, tok)
+			return nil
+		},
+	}
+}
+
+func newSetupGitCmd(a *app) *cobra.Command {
+	var rewriteSSH bool
+	cmd := &cobra.Command{
+		Use:   "setup-git",
+		Short: "Make git use gh-agent's token for " + gitCredentialURL,
+		Long: `Configure git, for this user on this machine, to ask gh-agent for the token
+whenever it talks to ` + gitCredentialURL + `. Clone, fetch, pull, and push then
+work in every repository with the same token gh-agent uses, and the token's own
+permissions decide what they may do.
+
+This edits the global git configuration (~/.gitconfig). It replaces any
+credential helper configured for ` + gitCredentialURL + ` and leaves other
+hosts alone. Running it again changes nothing.
+
+Remotes written as git@github.com:OWNER/NAME use SSH keys, not the token.
+--rewrite-ssh also tells git to reach those over HTTPS.`,
+		Args: wrapArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if _, err := exec.LookPath("git"); err != nil {
+				return &hintError{"git is not installed", "install git, then run this again"}
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return err
+			}
+			helper := "!" + shellQuote(exe) + " " + gitCredentialArgs
+			helperKey := "credential." + gitCredentialURL + ".helper"
+			rewriteKey := "url." + gitCredentialURL + "/.insteadOf"
+			// An empty first value makes git drop helpers configured for all
+			// hosts, so only gh-agent answers for GitHub.
+			steps := [][]string{
+				{"config", "--global", "--replace-all", helperKey, ""},
+				{"config", "--global", "--add", helperKey, helper},
+			}
+			if rewriteSSH {
+				steps = append(steps,
+					[]string{"config", "--global", "--replace-all", rewriteKey, "git@" + gitCredentialHost + ":"},
+					[]string{"config", "--global", "--add", rewriteKey, "ssh://git@" + gitCredentialHost + "/"},
+				)
+			}
+			g := gitx.Repo{Dir: home}
+			for _, step := range steps {
+				if _, err := g.Git(cmd.Context(), step...); err != nil {
+					return err
+				}
+			}
+			out := map[string]any{"helper": helper, "url": gitCredentialURL, "rewrite_ssh": rewriteSSH}
+			return a.emit(out, func(w io.Writer) {
+				fmt.Fprintf(w, "git now asks gh-agent for the token when it talks to %s\n", gitCredentialURL)
+				if rewriteSSH {
+					fmt.Fprintf(w, "git@%s: remotes are now reached over HTTPS too\n", gitCredentialHost)
+				} else {
+					fmt.Fprintf(w, "git@%s: remotes still use SSH keys; --rewrite-ssh sends them over HTTPS too\n", gitCredentialHost)
+				}
+			})
+		},
+	}
+	cmd.Flags().BoolVar(&rewriteSSH, "rewrite-ssh", false, "also reach git@"+gitCredentialHost+": remotes over HTTPS, so they use the token")
+	return cmd
+}
+
+// shellQuote quotes s for the shell git uses to run a "!" credential helper.
+func shellQuote(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func tokenKind(tok string) string {
@@ -339,8 +398,10 @@ SSH keys). gh-agent only narrows what agents can do if it is their only route.`,
 				add("fail", "token", terr.Error())
 			} else {
 				add("ok", "token", tokenKind(tok)+" from "+a.tokenSource)
-				if a.tokenSource == "GH_AGENT_TOKEN environment variable" {
+				if a.tokenSource == tokenSecret+" environment variable" {
 					add("warn", "token isolation", "the token is in an environment variable, which every process started from this shell can read")
+				} else if strings.HasPrefix(a.tokenSource, bwsSourcePrefix) {
+					add("warn", "token isolation", "the GitHub token is not stored on this machine, but this user can read the BWS access token that fetches it, so an agent running as this user could fetch the token and skip gh-agent; GitHub-side rulesets and a narrow token still apply (see README: Hardening)")
 				} else {
 					add("warn", "token isolation", "this user can read the token file, so an agent running as this user could use the token directly and skip gh-agent; GitHub-side rulesets and a narrow token still apply (see README: Hardening)")
 				}
@@ -386,6 +447,10 @@ SSH keys). gh-agent only narrows what agents can do if it is their only route.`,
 				gitCreds++
 				add("note", "git access", "git credential helper configured ("+strings.Fields(out)[0]+"); if it holds a GitHub token, that token decides what `git push` can do")
 			}
+			if out, _ := (gitx.Repo{Dir: home}).Git(ctx, "config", "--global", "--get-all", "credential."+gitCredentialURL+".helper"); strings.Contains(out, gitCredentialArgs) {
+				gitCreds++
+				add("note", "git access", "git uses gh-agent's token for "+gitCredentialURL+" (gh-agent auth setup-git), so that token's Contents and Workflows permissions decide what `git push` can do")
+			}
 			if keys, _ := filepath.Glob(filepath.Join(home, ".ssh", "id_*")); len(keys) > 0 {
 				gitCreds++
 				add("note", "git access", fmt.Sprintf("%d SSH key file(s) in ~/.ssh; a key registered with GitHub has your account's full push rights", len(keys)))
@@ -395,7 +460,7 @@ SSH keys). gh-agent only narrows what agents can do if it is their only route.`,
 				add("note", "git access", "an SSH agent is available (SSH_AUTH_SOCK); keys it holds may be able to push to GitHub")
 			}
 			if gitCreds == 0 {
-				add("note", "git access", "no git credentials for GitHub found; agents can't push until you give git a credential (ideally a separate, narrow one)")
+				add("note", "git access", "no git credentials for GitHub found; agents can't push until git has one (run `gh-agent auth setup-git` to let git use gh-agent's token)")
 			}
 			if _, err := exec.LookPath("mac"); err == nil {
 				if _, err := os.Stat("/opt/orbstack-guest"); err == nil {
