@@ -32,6 +32,8 @@ type fakeGitHub struct {
 	requests []string
 	// fineGrained makes check-runs answer 403, as GitHub does for fine-grained tokens.
 	fineGrained bool
+	// rejectMerge makes PUT /pulls/{n}/merge return HTTP 200 with merged: false.
+	rejectMerge bool
 }
 
 type fakeRepo struct {
@@ -374,6 +376,10 @@ func (f *fakeGitHub) repoRoute(w http.ResponseWriter, r *http.Request, rp *fakeR
 			MergeMethod   string `json:"merge_method"`
 		}
 		json.Unmarshal(body, &req)
+		if f.rejectMerge {
+			writeJSON(w, 200, map[string]any{"sha": "", "merged": false, "message": "Pull Request could not be merged"})
+			return
+		}
 		p.State = "closed"
 		p.Merged = true
 		p.MergeMethod = req.MergeMethod

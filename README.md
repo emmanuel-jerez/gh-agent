@@ -9,7 +9,7 @@ itself (clone, fetch, push, create or delete branches and tags) is left to
 git. Those git operations are kept safe by the GitHub rulesets gh-agent adds to the
 repositories it creates, which GitHub enforces no matter which tool pushes.
 
-| gh-agent can | gh-agent can't (by design: there is no code for it) |
+| gh-agent can | gh-agent can't (never allowed) |
 |---|---|
 | Create repos (off by default; needs Administration: write), with guardrail rulesets | Anything git does: clone, fetch, push, branches, tags |
 | Open PRs; edit title/body/base, draft/ready; add labels, reviewers, assignees; comment | Merge PRs into the default branch, `main`, `master`, `production`, or `prod` |
@@ -186,6 +186,9 @@ Paste this into your agent instructions (`CLAUDE.md`, `AGENTS.md`, …):
 - Start with `gh-agent status`. Run `gh-agent policy` to see what you're allowed to do.
 - Never work on main. `git switch -c <type>/<name>`, commit, then
   `git push -u origin <branch>` and `gh-agent pr create`.
+- You can merge pull requests into non-protected branches with `gh-agent pr merge`;
+  merging into the default branch, `main`, `master`, `production`, or `prod` is
+  always refused and stays with a human.
 - Never force-push, delete branches, or push to main; GitHub will refuse, and
   you shouldn't try to work around it.
 - If `gh-agent` exits with code 3 ("denied"), don't look for a workaround. Say what
@@ -246,7 +249,7 @@ Limits to know:
 | gh-agent's commands, policy, and guard | Accidental or over-eager API actions (merging into `main`/protected branches, deleting, settings) through gh-agent | An agent that uses some other credential |
 | GitHub rulesets | Force-push, branch deletion, direct pushes to `main`, from any tool | Someone with admin on the repo editing the rulesets (your own account is admin) |
 | Narrow token | Workflow pushes (the token lacks Workflows); anything outside its repositories and permissions | Merging or committing through the raw API when Contents and Pull requests are both writable |
-| Separate agent account (Write role) | Merging without you, changing rulesets or settings | — enforced by GitHub |
+| Separate agent account (Write role) | Merging into ruleset-protected branches without you, changing rulesets or settings | — enforced by GitHub |
 | Token isolation | The agent using gh-agent's token directly | — |
 
 **Token isolation caveat.** gh-agent's token is not stored on the machine, but
@@ -324,7 +327,8 @@ edit issues.
 **Higher trust, gated:**
 - **Auto-merge** (`enablePullRequestAutoMerge`): with a separate agent account
   and `required_approvals = 1`, this only *queues* a merge that GitHub runs
-  after *you* approve and CI passes. It's the safe way to let agents "merge".
+  after *you* approve and CI passes. It's the safe way to let agents queue
+  merges into protected branches like `main`.
 - A tag ruleset on new repos, so tags get the same protection as branches.
 - Draft releases, or dispatching specific allowlisted workflows.
 

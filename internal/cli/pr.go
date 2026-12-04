@@ -462,6 +462,13 @@ reviews, and checks. Branches are never deleted by gh-agent.`,
 			if err != nil {
 				return err
 			}
+			if !res.Merged {
+				msg := strings.TrimSpace(res.Message)
+				if msg == "" {
+					msg = fmt.Sprintf("GitHub did not merge pull request #%d", n)
+				}
+				return &hintError{msg, ""}
+			}
 			out := map[string]any{
 				"number":  n,
 				"head":    pr.Head.Ref,

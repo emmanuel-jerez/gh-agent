@@ -81,13 +81,24 @@ func newPolicyCmd(a *app) *cobra.Command {
 				if len(p.ReadOnlyRepos) > 0 {
 					ro = strings.Join(p.ReadOnlyRepos, ", ")
 				}
-				fmt.Fprintf(w, "\nWritable repos:      %s\n", strings.Join(p.Repos, ", "))
-				fmt.Fprintf(w, "Read-only repos:     %s\n", ro)
-				fmt.Fprintf(w, "Never a PR head:     each repo's default branch, %s\n", strings.Join(p.ProtectedBranches, ", "))
+				fmt.Fprintf(w, "\nWritable repos:       %s\n", strings.Join(p.Repos, ", "))
+				fmt.Fprintf(w, "Read-only repos:      %s\n", ro)
+				fmt.Fprintf(w, "Never a PR head:      each repo's default branch, %s\n", strings.Join(p.ProtectedBranches, ", "))
 				mergeTargets := append([]string{"each repo's default branch"}, policy.AlwaysProtectedMergeBranches...)
-				mergeTargets = append(mergeTargets, p.ProtectedMergeBranches...)
+				for _, pat := range p.ProtectedMergeBranches {
+					dup := false
+					for _, existing := range policy.AlwaysProtectedMergeBranches {
+						if strings.EqualFold(pat, existing) {
+							dup = true
+							break
+						}
+					}
+					if !dup {
+						mergeTargets = append(mergeTargets, pat)
+					}
+				}
 				fmt.Fprintf(w, "Never a merge target: %s\n", strings.Join(mergeTargets, ", "))
-				fmt.Fprintf(w, "New repos under:     %s\n", strings.Join(p.RepoCreateOwners, ", "))
+				fmt.Fprintf(w, "New repos under:      %s\n", strings.Join(p.RepoCreateOwners, ", "))
 				rc := p.RepoCreate
 				if rc.Protect {
 					scope := "default branch"

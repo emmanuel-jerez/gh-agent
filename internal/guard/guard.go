@@ -594,12 +594,15 @@ func checkMergePull(g *Guard, r *http.Request, p params, body []byte) error {
 	if err != nil {
 		return Deny(fmt.Sprintf("could not look up pull request #%d: %v", p.n, err), "")
 	}
-	if base == "" {
+	if strings.TrimSpace(base) == "" {
 		return Deny(fmt.Sprintf("could not determine base branch of pull request #%d", p.n), "")
 	}
 	def, err := g.Lookup.DefaultBranch(r.Context(), p.owner, p.repo)
 	if err != nil {
 		return Deny(fmt.Sprintf("could not look up the default branch: %v", err), "")
+	}
+	if strings.TrimSpace(def) == "" {
+		return Deny("could not determine the repository's default branch", "")
 	}
 	if prot, why := g.Policy.MergeTargetProtected(base, def); prot {
 		return Deny(fmt.Sprintf("merging into %q is not allowed: it is %s", base, why), "a human must merge pull requests into protected branches")

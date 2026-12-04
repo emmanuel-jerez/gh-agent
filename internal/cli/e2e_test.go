@@ -537,6 +537,15 @@ func TestPRMerge(t *testing.T) {
 	_, errOut, code = f.run(clone, noMerge, "pr", "merge")
 	expectCode(t, exitDenied, "", errOut, code, "pr merge with pr_merge=false")
 
+	// HTTP 200 with merged=false must fail rather than reporting success.
+	f.rejectMerge = true
+	_, errOut, code = f.run(clone, nil, "pr", "merge")
+	f.rejectMerge = false
+	expectCode(t, exitError, "", errOut, code, "pr merge when GitHub returns merged=false")
+	if rp.pulls[stagingPRNum-1].Merged {
+		t.Fatal("PR should not be marked merged when server returned merged=false")
+	}
+
 	// Default policy still allows merging into staging.
 	out, errOut, code = f.run(clone, nil, "pr", "merge")
 	expectCode(t, 0, out, errOut, code, "pr merge -> staging with default policy")

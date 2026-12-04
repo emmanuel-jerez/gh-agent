@@ -1,0 +1,4 @@
+# Agent guidance for gh-agent
+
+- **Fail closed on branch and policy target checks:** Normalize branch names (trim whitespace and strip any `refs/heads/` prefix) before comparing them against protected lists, and treat an empty branch or unknown default branch as protected rather than allowed. Reject empty, padded, or `refs/`-prefixed entries during policy validation. Failing open or accepting `refs/heads/` patterns silently turns a deny-list guard into a bypass because GitHub pull request APIs return short ref names; rejecting bad patterns at load time and failing closed at check time keeps the guard invariant intact.
+- **Check semantic success fields in GitHub API responses:** When a state-changing GitHub endpoint returns HTTP 200 with a structured result boolean (such as `merged` on `PUT /repos/{owner}/{repo}/pulls/{n}/merge`), verify that field before reporting success or exiting 0. Assuming HTTP 200 alone succeeded hides rejected or incomplete operations.

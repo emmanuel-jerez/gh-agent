@@ -68,6 +68,8 @@ func newGuard(mut func(*policy.Policy)) (*Guard, *okTransport) {
 			16: "prod",
 			17: "MAIN",
 			18: "release/1.0",
+			19: "refs/heads/main",
+			20: "   ",
 		},
 	}}, ot
 }
@@ -125,7 +127,6 @@ func TestDeleteIsAlwaysDenied(t *testing.T) {
 func TestDangerousEndpointsAreNotOnTheAllowlist(t *testing.T) {
 	g, _ := newGuard(allCaps)
 	cases := []struct{ method, path, body string }{
-		{"PUT", "/repos/alice/x/pulls/1/merge", `{}`},
 		{"POST", "/repos/alice/x/merges", `{"base":"main","head":"x"}`},
 		{"PUT", "/repos/alice/x/contents/README.md", `{"message":"m","content":"eA=="}`},
 		{"PATCH", "/repos/alice/x/git/refs/heads/main", `{"sha":"` + strings.Repeat("a", 40) + `","force":true}`},
@@ -258,8 +259,8 @@ func TestMergePull(t *testing.T) {
 	expectAllowed(t, g, "PUT", "/repos/alice/x/pulls/11/merge", `{"merge_method":"merge"}`)
 	expectAllowed(t, g, "PUT", "/repos/alice/x/pulls/12/merge", `{"merge_method":"rebase"}`)
 
-	// Default branch ("trunk") and main/master/production/prod are always denied.
-	for _, n := range []int{1, 13, 14, 15, 16, 17} {
+	// Default branch ("trunk") and main/master/production/prod (including refs/heads/ and blank) are always denied.
+	for _, n := range []int{1, 13, 14, 15, 16, 17, 19, 20} {
 		expectDenied(t, g, "PUT", fmt.Sprintf("/repos/alice/x/pulls/%d/merge", n), `{}`)
 	}
 
