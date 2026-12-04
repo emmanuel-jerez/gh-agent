@@ -588,10 +588,10 @@ func checkMergePull(g *Guard, r *http.Request, p params, body []byte) error {
 	}
 	method, _ := str(m, "merge_method")
 	if !slices.Contains(policy.MergeMethods, method) {
-		return Deny(fmt.Sprintf("merge_method must be one of %s, got %q", strings.Join(policy.MergeMethods, ", "), method), "")
+		return Deny(fmt.Sprintf("merge_method must be one of %s, got %q", strings.Join(policy.MergeMethods, ", "), method), "merge with gh-agent pr merge [--method ...]")
 	}
 	if sha, _ := str(m, "sha"); !shaRe.MatchString(sha) {
-		return Deny("a merge must name the head commit it expects (sha, 40 lowercase hex characters)", "")
+		return Deny("a merge must name the head commit it expects (sha, 40 lowercase hex characters)", "merge with gh-agent pr merge, which sends the head it checked")
 	}
 	base, err := g.Lookup.PullBase(r.Context(), p.owner, p.repo, p.n)
 	if err != nil {

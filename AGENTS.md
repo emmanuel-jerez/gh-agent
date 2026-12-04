@@ -12,7 +12,9 @@ The README describes gh-agent for people. These rules are for agents changing it
 - **Allow only the endpoint variant that cannot bypass rulesets:** when adding a GitHub write endpoint, allowlist the variant without bypass options and add the variants that have them to `TestDangerousEndpointsAreNotOnTheAllowlist`, as with `PUT /pulls/{n}/merge` versus `merge-async` and its `bypass_rules` (D0001).
 - **The guard checks only what protects:** a guard check refuses what would do harm, such as a merge into a protected base; leave a precondition GitHub already enforces, such as a merge's head SHA (409), to GitHub, since a routine race would otherwise surface as exit 3, which tells agents to stop and ask a human (D0001).
 - **Read state the guard decides on fresh from GitHub:** a guard `Lookup` method that returns state an agent can change, such as a pull request's base, sends a new request every call and never caches (D0001).
-- **Pass GitHub's refusal through with a hint:** when GitHub refuses a write with a clear message, show that message and add what to do next, instead of predicting the refusal with extra reads (D0001).
+- **Pass GitHub's refusal through with a hint:** when GitHub refuses a write with a clear message, show that message for every status the command maps (409 as well as 405), and add what to do next, instead of predicting the refusal with extra reads (D0001).
+- **A hint never suggests what just failed:** build a hint that names an alternative from the attempt that failed, such as suggesting `--method squash` only after a rebase was refused, so the agent is not sent back to the same refusal.
+- **A guard denial names the allowed way:** give every new `Deny` in the guard a hint naming the command that does the job within the rules, as the README promises, since an agent that reached the guard directly needs to know what to use instead.
 
 ## Commands and policy
 

@@ -567,10 +567,14 @@ func explainMergeError(err error, n int, method string) error {
 	}
 	switch ae.Status {
 	case http.StatusConflict:
-		return &hintError{fmt.Sprintf("pull request #%d's head changed after gh-agent checked it, so nothing was merged", n), "look at the new commits, then run gh-agent pr merge again"}
+		return &hintError{fmt.Sprintf("GitHub refused to merge pull request #%d: %s (its head changed after gh-agent checked it, so nothing was merged)", n, ae.Message), "look at the new commits, then run gh-agent pr merge again"}
 	case http.StatusMethodNotAllowed:
-		return &hintError{fmt.Sprintf("GitHub refused to %s pull request #%d: %s", method, n, ae.Message),
-			"if it has conflicts, update the branch and push; if a rebase can't apply, try --method squash; a ruleset on the base may also require checks, approvals, linear history, a merge queue, or another method"}
+		hint := "if it has conflicts, update the branch and push; "
+		if method == "rebase" {
+			hint += "if a rebase can't apply, try --method squash; "
+		}
+		hint += "a ruleset on the base may also require checks, approvals, linear history, a merge queue, or another --method"
+		return &hintError{fmt.Sprintf("GitHub refused to %s pull request #%d: %s", method, n, ae.Message), hint}
 	}
 	return err
 }

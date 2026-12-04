@@ -3,7 +3,7 @@
 - **Status:** Active
 - **Date:** 2026-12-03
 - **Decided by:** the owner
-- **Where:** `gh-agent pr merge`; README "Merging pull requests"; AGENTS.md
+- **Where:** PR #7; AGENTS.md "The guard and the allowlist" and "Commands and policy"; README "Merging pull requests"
 - **Area:** `internal/policy/policy.go`, `internal/guard/guard.go`, `internal/cli/pr.go`
 
 ## Context

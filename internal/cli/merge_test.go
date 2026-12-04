@@ -212,6 +212,16 @@ func TestPRMergeReportsGitHubRefusals(t *testing.T) {
 	if !f.sawRequest("PUT /repos/alice/demo/pulls/1/merge") {
 		t.Error("the merge request should have been sent once")
 	}
+
+	// A refused squash is not answered with "try --method squash".
+	f = newFakeGitHub(t)
+	clone, _ = mergeSetup(t, f, "stack/base")
+	f.mergeRefusal = "Merge method not allowed by a ruleset"
+	_, errOut, code = f.run(clone, nil, "pr", "merge", "1", "--method", "squash")
+	expectCode(t, exitError, "", errOut, code, "pr merge --method squash refused by GitHub")
+	if !strings.Contains(errOut, "Merge method not allowed by a ruleset") || strings.Contains(errOut, "--method squash") {
+		t.Errorf("should pass on GitHub's reason without suggesting the method that failed: %s", errOut)
+	}
 	if rp.pulls[0].Merged || rp.pulls[0].MergeMethod != "" || f.refSHA("alice", "demo", "stack/base") != baseBefore {
 		t.Error("gh-agent fell back to another method or merged anyway")
 	}
@@ -223,7 +233,7 @@ func TestPRMergeReportsGitHubRefusals(t *testing.T) {
 	baseBefore = f.refSHA("alice", "demo", "stack/base")
 	_, errOut, code = f.run(clone, nil, "pr", "merge", "1")
 	expectCode(t, exitError, "", errOut, code, "pr merge after a push")
-	if !strings.Contains(errOut, "head changed after gh-agent checked it") {
+	if !strings.Contains(errOut, "Head branch was modified") || !strings.Contains(errOut, "head changed after gh-agent checked it") {
 		t.Errorf("should explain the head moved: %s", errOut)
 	}
 	if rp.pulls[0].Merged || f.refSHA("alice", "demo", "stack/base") != baseBefore {
