@@ -458,3 +458,89 @@ func TestShellQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestPRMerge(t *testing.T) {
+	f := newFakeGitHub(t)
+	clone := setupClone(t, f, "demo")
+	rp := f.repo("alice", "demo")
+
+	// Create integration & protected-family branches on the remote.
+	for _, b := range []string{"develop", "staging", "master", "production", "prod"} {
+		mustGit(t, clone, "switch", "-q", "main")
+		pushBranch(t, clone, b)
+	}
+
+	// Agents can open PRs from develop -> main, but cannot merge into main/master/production/prod.
+	mustGit(t, clone, "switch", "-q", "develop")
+	out, errOut, code := f.run(clone, nil, "pr", "create", "--title", "Promote develop", "--base", "main")
+	expectCode(t, 0, out, errOut, code, "pr create develop -> main")
+	_, errOut, code = f.run(clone, nil, "pr", "merge", "1")
+	expectCode(t, exitDenied, "", errOut, code, "pr merge into main")
+	if rp.pulls[0].Merged || f.sawRequest("PUT /repos/alice/demo/pulls/1/merge") {
+		t.Fatal("merge into main should never reach GitHub")
+	}
+
+	for _, protectedBase := range []string{"master", "production", "prod"} {
+		mustGit(t, clone, "switch", "-q", "main")
+		feat := "feat/to-" + protectedBase
+		pushBranch(t, clone, feat)
+		out, errOut, code = f.run(clone, nil, "pr", "create", "--title", "To "+protectedBase, "--base", protectedBase)
+		expectCode(t, 0, out, errOut, code, "pr create -> "+protectedBase)
+		n := len(rp.pulls)
+		_, errOut, code = f.run(clone, nil, "pr", "merge")
+		expectCode(t, exitDenied, "", errOut, code, "pr merge -> "+protectedBase)
+		if rp.pulls[n-1].Merged {
+			t.Fatalf("PR #%d targeting %s was merged", n, protectedBase)
+		}
+	}
+
+	// Merging into non-protected branches (e.g. develop) works out of the box.
+	mustGit(t, clone, "switch", "-q", "develop")
+	headSHA := pushBranch(t, clone, "feat/sub")
+	out, errOut, code = f.run(clone, nil, "pr", "create", "--title", "Sub feature", "--base", "develop")
+	expectCode(t, 0, out, errOut, code, "pr create -> develop")
+	prNum := len(rp.pulls)
+
+	// Multiple merge method flags are a usage error.
+	_, errOut, code = f.run(clone, nil, "pr", "merge", "--squash", "--rebase")
+	expectCode(t, exitUsage, "", errOut, code, "conflicting merge method flags")
+
+	// Secrets in commit subject/body are blocked.
+	_, errOut, code = f.run(clone, nil, "pr", "merge", "--body", "token="+fakeToken)
+	expectCode(t, exitDenied, "", errOut, code, "pr merge with secret in body")
+
+	// Actual squash merge succeeds and sends head SHA + metadata.
+	out, errOut, code = f.run(clone, nil, "pr", "merge", "--squash", "--subject", "Sub feature (#5)", "--body", "Details", "--json")
+	expectCode(t, 0, out, errOut, code, "pr merge -> develop")
+	mergedPR := rp.pulls[prNum-1]
+	if !mergedPR.Merged || mergedPR.MergeMethod != "squash" || mergedPR.MergeTitle != "Sub feature (#5)" || mergedPR.MergeMessage != "Details" || mergedPR.MergeSHA != headSHA {
+		t.Fatalf("unexpected merged PR state: %+v", mergedPR)
+	}
+
+	// Policy can add extra blocked merge targets (e.g. staging).
+	mustGit(t, clone, "switch", "-q", "staging")
+	pushBranch(t, clone, "feat/to-staging")
+	out, errOut, code = f.run(clone, nil, "pr", "create", "--title", "To staging", "--base", "staging")
+	expectCode(t, 0, out, errOut, code, "pr create -> staging")
+	stagingPRNum := len(rp.pulls)
+	extraBlocked := testPolicy()
+	extraBlocked.ProtectedMergeBranches = []string{"staging"}
+	_, errOut, code = f.run(clone, extraBlocked, "pr", "merge")
+	expectCode(t, exitDenied, "", errOut, code, "pr merge -> extra protected target staging")
+	if rp.pulls[stagingPRNum-1].Merged {
+		t.Fatal("PR targeting staging should have been denied by policy")
+	}
+
+	// Turning pr_merge off blocks merging into non-protected branches too.
+	noMerge := testPolicy()
+	noMerge.Capabilities[string(policy.CapPRMerge)] = false
+	_, errOut, code = f.run(clone, noMerge, "pr", "merge")
+	expectCode(t, exitDenied, "", errOut, code, "pr merge with pr_merge=false")
+
+	// Default policy still allows merging into staging.
+	out, errOut, code = f.run(clone, nil, "pr", "merge")
+	expectCode(t, 0, out, errOut, code, "pr merge -> staging with default policy")
+	if !rp.pulls[stagingPRNum-1].Merged {
+		t.Fatal("PR targeting staging was not merged")
+	}
+}

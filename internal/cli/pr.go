@@ -16,15 +16,16 @@ import (
 func newPRCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "pr",
-		Short: "Open, edit, and inspect pull requests (no merging, no deleting)",
+		Short: "Open, edit, merge, and inspect pull requests (never merges into main/master/production/prod or default branch)",
 		Long: `Work with pull requests. Commands that take a NUMBER default to the open pull
 request for the current branch when NUMBER is left out.
 
-There is intentionally no merge command: a human reviews and merges.`,
+Pull requests can be merged into non-protected branches, but never into a
+repository's default branch, main, master, production, or prod.`,
 	}
 	cmd.AddCommand(
 		newPRCreateCmd(a), newPREditCmd(a), newPRDraftCmd(a, false), newPRDraftCmd(a, true),
-		newPRCommentCmd(a), newPRStateCmd(a, "closed"), newPRStateCmd(a, "open"),
+		newPRCommentCmd(a), newPRMergeCmd(a), newPRStateCmd(a, "closed"), newPRStateCmd(a, "open"),
 		newPRViewCmd(a), newPRListCmd(a), newPRDiffCmd(a), newPRChecksCmd(a),
 	)
 	return cmd
@@ -378,6 +379,118 @@ func newPRCommentCmd(a *app) *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&body, "body", "b", "", "comment text (Markdown)")
 	cmd.Flags().StringVarP(&bodyFile, "body-file", "F", "", "read the comment from a file (\"-\" for stdin)")
+	return cmd
+}
+
+func newPRMergeCmd(a *app) *cobra.Command {
+	var mergeCommit, squash, rebase bool
+	var subject, body, bodyFile string
+	cmd := &cobra.Command{
+		Use:   "merge [NUMBER]",
+		Short: "Merge a pull request (never into default branch, main, master, production, or prod)",
+		Long: `Merge a pull request into its base branch. Merging into a repository's default
+branch, main, master, production, prod, or any branch in policy's
+protected_merge_branches is always refused.
+
+GitHub's own repository rulesets and branch settings govern merge methods,
+reviews, and checks. Branches are never deleted by gh-agent.`,
+		Args: wrapArgs(cobra.MaximumNArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			if err := a.require(policy.CapPRMerge); err != nil {
+				return err
+			}
+			method := ""
+			methods := 0
+			if mergeCommit {
+				method = "merge"
+				methods++
+			}
+			if squash {
+				method = "squash"
+				methods++
+			}
+			if rebase {
+				method = "rebase"
+				methods++
+			}
+			if methods > 1 {
+				return &usageError{errors.New("choose at most one of --merge, --squash, or --rebase")}
+			}
+			text, err := a.readText(body, bodyFile)
+			if err != nil {
+				return err
+			}
+			if err := checkText(subject, text); err != nil {
+				return err
+			}
+			owner, repo, err := a.slug(ctx)
+			if err != nil {
+				return err
+			}
+			gh, p, err := a.client(ctx)
+			if err != nil {
+				return err
+			}
+			n, err := a.resolvePR(ctx, gh, owner, repo, args)
+			if err != nil {
+				return err
+			}
+			pr, err := gh.GetPull(ctx, owner, repo, n)
+			if err != nil {
+				return err
+			}
+			def, err := gh.DefaultBranch(ctx, owner, repo)
+			if err != nil {
+				return err
+			}
+			if prot, why := p.MergeTargetProtected(pr.Base.Ref, def); prot {
+				return deny(fmt.Sprintf("merging into %q is not allowed: it is %s", pr.Base.Ref, why), "a human must merge pull requests into protected branches")
+			}
+			if pr.Merged {
+				return &hintError{fmt.Sprintf("pull request #%d is already merged", n), ""}
+			}
+			if pr.State != "open" {
+				return &hintError{fmt.Sprintf("pull request #%d is %s", n, pr.State), ""}
+			}
+			res, err := gh.MergePull(ctx, owner, repo, n, github.MergeOptions{
+				CommitTitle:   subject,
+				CommitMessage: text,
+				SHA:           pr.Head.SHA,
+				MergeMethod:   method,
+			})
+			if err != nil {
+				return err
+			}
+			out := map[string]any{
+				"number":  n,
+				"head":    pr.Head.Ref,
+				"base":    pr.Base.Ref,
+				"sha":     res.SHA,
+				"merged":  res.Merged,
+				"message": res.Message,
+				"url":     pr.HTMLURL,
+			}
+			return a.emit(out, func(w io.Writer) {
+				sha := res.SHA
+				if len(sha) > 10 {
+					sha = sha[:10]
+				}
+				fmt.Fprintf(w, "Merged pull request #%d (%s -> %s)", n, pr.Head.Ref, pr.Base.Ref)
+				if sha != "" {
+					fmt.Fprintf(w, ": %s", sha)
+				}
+				fmt.Fprintf(w, "\n  %s\n", pr.HTMLURL)
+			})
+		},
+	}
+	f := cmd.Flags()
+	f.BoolVarP(&mergeCommit, "merge", "m", false, "create a merge commit")
+	f.BoolVarP(&squash, "squash", "s", false, "squash commits and merge")
+	f.BoolVarP(&rebase, "rebase", "r", false, "rebase commits onto base branch")
+	f.StringVarP(&subject, "subject", "t", "", "commit title for the merge commit")
+	f.StringVarP(&body, "body", "b", "", "commit message body for the merge commit")
+	f.StringVarP(&bodyFile, "body-file", "F", "", "read the commit message body from a file (\"-\" for stdin)")
 	return cmd
 }
 

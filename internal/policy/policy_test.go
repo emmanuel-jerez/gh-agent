@@ -21,7 +21,7 @@ func TestExampleMatchesDefaults(t *testing.T) {
 func TestUnknownKeysAreErrors(t *testing.T) {
 	for _, src := range []string{
 		"pr_merge = true",
-		"[capabilities]\npr_merge = true",
+		"[capabilities]\nrepo_delete = true",
 		"[capabilities]\npr_mege = true",
 		"[push]\nsecret_scan = true",
 		`push_branches = ["*"]`,
@@ -92,16 +92,49 @@ func TestRepoMatching(t *testing.T) {
 
 func TestBranchProtected(t *testing.T) {
 	p := Default()
-	for _, b := range []string{"main", "MAIN", "Master", "release/1.0", "release/1/2", "gh-pages", "trunk-default"} {
+	for _, b := range []string{"main", "MAIN", "Master", "production", "PROD", "trunk-default"} {
 		def := "trunk-default"
 		if prot, _ := p.BranchProtected(b, def); !prot {
 			t.Errorf("%q should be protected", b)
 		}
 	}
-	for _, b := range []string{"feature/x", "mainline-fix", "fix/main", "agent/release"} {
+	for _, b := range []string{"develop", "staging", "release/1.0", "feature/x", "mainline-fix", "fix/main", "agent/release"} {
 		if prot, why := p.BranchProtected(b, "main"); prot {
 			t.Errorf("%q should not be protected (%s)", b, why)
 		}
+	}
+	p.ProtectedBranches = append(p.ProtectedBranches, "release/*")
+	if prot, _ := p.BranchProtected("release/1.0", "main"); !prot {
+		t.Error("custom protected_branches glob should be respected")
+	}
+}
+
+func TestMergeTargetProtected(t *testing.T) {
+	p := Default()
+	// Always blocked even with an empty policy list.
+	p.ProtectedMergeBranches = nil
+	for _, b := range []string{"main", "MAIN", "master", "Master", "production", "PRODUCTION", "prod", "Prod", "trunk-default"} {
+		if prot, _ := p.MergeTargetProtected(b, "trunk-default"); !prot {
+			t.Errorf("%q should always be protected as a merge target", b)
+		}
+	}
+	for _, b := range []string{"develop", "staging", "release/1.0", "feat/parent", "mainline", "prod-hotfix", "fix/main"} {
+		if prot, why := p.MergeTargetProtected(b, "main"); prot {
+			t.Errorf("%q should be mergeable by default (%s)", b, why)
+		}
+	}
+	// Policy can add extra blocked merge targets, and never removes the built-in floor.
+	p, err := Parse(`protected_merge_branches = ["staging", "release/*"]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range []string{"main", "master", "production", "prod", "staging", "STAGING", "release/2.0"} {
+		if prot, _ := p.MergeTargetProtected(b, "main"); !prot {
+			t.Errorf("%q should be protected with custom policy", b)
+		}
+	}
+	if prot, why := p.MergeTargetProtected("develop", "main"); prot {
+		t.Errorf("develop should still be mergeable (%s)", why)
 	}
 }
 

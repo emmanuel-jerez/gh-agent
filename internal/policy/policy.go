@@ -28,6 +28,7 @@ const (
 	CapPRCreate          Capability = "pr_create"
 	CapPREdit            Capability = "pr_edit"
 	CapPRComment         Capability = "pr_comment"
+	CapPRMerge           Capability = "pr_merge"
 	CapPRReopen          Capability = "pr_reopen"
 	CapPRClose           Capability = "pr_close"
 )
@@ -59,15 +60,20 @@ var Catalog = []CapInfo{
 	{CapPRCreate, RiskCreate, true, "Open pull requests"},
 	{CapPREdit, RiskModify, true, "Edit PR title/body/base, toggle draft, add labels, reviewers, assignees"},
 	{CapPRComment, RiskCreate, true, "Comment on pull requests"},
+	{CapPRMerge, RiskModify, true, "Merge pull requests (never into the default branch, main, master, production, or prod)"},
 	{CapPRReopen, RiskModify, true, "Reopen closed pull requests"},
 	{CapPRClose, RiskReversible, false, "Close pull requests (they can be reopened)"},
 }
+
+// AlwaysProtectedMergeBranches can never be merged into through gh-agent,
+// regardless of policy. Each repository's default branch is always blocked too.
+var AlwaysProtectedMergeBranches = []string{"main", "master", "production", "prod"}
 
 // NeverAllowed lists actions gh-agent does not implement at all, regardless of policy.
 var NeverAllowed = []string{
 	"Anything git itself can do: clone, fetch, push, create or delete branches and tags (use git; GitHub rulesets guard those)",
 	"Delete a repository, comment, or label",
-	"Merge pull requests",
+	"Merge pull requests into the default branch, main, master, production, or prod",
 	"Change repository visibility, name, owner, or settings (other than adding protections)",
 	"Remove or weaken rulesets and branch protection",
 	"Edit or delete comments and reviews",
@@ -84,6 +90,10 @@ type Policy struct {
 	// ProtectedBranches can never be used as a pull request's head branch.
 	// Each repository's real default branch is always protected as well.
 	ProtectedBranches []string `toml:"protected_branches"`
+	// ProtectedMergeBranches are extra branch patterns pull requests can never
+	// be merged into, on top of each repository's default branch and
+	// AlwaysProtectedMergeBranches.
+	ProtectedMergeBranches []string `toml:"protected_merge_branches"`
 	// RepoCreateOwners are the accounts/orgs new repositories may be created under.
 	RepoCreateOwners []string `toml:"repo_create_owners"`
 
@@ -129,11 +139,12 @@ func Default() *Policy {
 		caps[string(c.Name)] = c.Default
 	}
 	return &Policy{
-		Repos:             []string{"@me/*"},
-		ReadOnlyRepos:     []string{},
-		ProtectedBranches: []string{"main", "master", "develop", "development", "trunk", "release/*", "releases/*", "production", "prod", "staging", "gh-pages"},
-		RepoCreateOwners:  []string{"@me"},
-		Capabilities:      caps,
+		Repos:                  []string{"@me/*"},
+		ReadOnlyRepos:          []string{},
+		ProtectedBranches:      []string{"main", "master", "production", "prod"},
+		ProtectedMergeBranches: []string{},
+		RepoCreateOwners:       []string{"@me"},
+		Capabilities:           caps,
 		RepoCreate: RepoCreate{
 			Protect:               true,
 			ProtectAllBranches:    true,
@@ -320,6 +331,27 @@ func (p *Policy) BranchProtected(branch, defaultBranch string) (bool, string) {
 	for _, pat := range p.ProtectedBranches {
 		if Glob(pat, branch) {
 			return true, fmt.Sprintf("a protected branch (matches %q)", pat)
+		}
+	}
+	return false, ""
+}
+
+// MergeTargetProtected reports whether a pull request targeting base may not
+// be merged, and why. Each repository's default branch and
+// AlwaysProtectedMergeBranches are always blocked regardless of policy;
+// ProtectedMergeBranches can only add further restrictions.
+func (p *Policy) MergeTargetProtected(base, defaultBranch string) (bool, string) {
+	if defaultBranch != "" && strings.EqualFold(base, defaultBranch) {
+		return true, "the repository's default branch"
+	}
+	for _, b := range AlwaysProtectedMergeBranches {
+		if strings.EqualFold(base, b) {
+			return true, fmt.Sprintf("a protected merge target (%q is never mergeable)", b)
+		}
+	}
+	for _, pat := range p.ProtectedMergeBranches {
+		if Glob(pat, base) {
+			return true, fmt.Sprintf("a protected merge target (matches %q)", pat)
 		}
 	}
 	return false, ""

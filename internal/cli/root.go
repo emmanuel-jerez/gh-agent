@@ -7,12 +7,13 @@ import (
 const rootLong = `gh-agent is a GitHub CLI with a deliberately small set of actions, built for AI agents.
 
 It only does what needs the GitHub API: create repositories, and open, edit,
-and inspect pull requests. It cannot delete anything or merge. Anything git
-can do itself (clone, fetch, push, branches) is left to git; the rulesets gh-agent
-adds to new repositories stop git from pushing to the default branch,
-force-pushing, or deleting branches. Every request gh-agent sends is checked
-against a built-in allowlist and the local policy, and every invocation is
-written to an audit log.
+merge (into non-protected branches), and inspect pull requests. It cannot delete
+anything or merge into the default branch, main, master, production, or prod.
+Anything git can do itself (clone, fetch, push, branches) is left to git; the
+rulesets gh-agent adds to new repositories stop git from pushing to the default
+branch, force-pushing, or deleting branches. Every request gh-agent sends is
+checked against a built-in allowlist and the local policy, and every invocation
+is written to an audit log.
 
 Typical workflow:
   git switch -c fix/login-timeout       # branch, commit, and push with git

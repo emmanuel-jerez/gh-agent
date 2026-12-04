@@ -15,12 +15,19 @@ import (
 )
 
 type fakeLookup struct {
-	prs     map[int]bool
-	created string
+	prs       map[int]bool
+	pullBases map[int]string
+	created   string
 }
 
 func (f fakeLookup) PullNodeID(_ context.Context, owner, repo string, n int) (string, error) {
 	return fmt.Sprintf("PR_%s_%s_%d", owner, repo, n), nil
+}
+func (f fakeLookup) PullBaseBranch(_ context.Context, _, _ string, n int) (string, error) {
+	if b, ok := f.pullBases[n]; ok {
+		return b, nil
+	}
+	return "", fmt.Errorf("pull request #%d not found", n)
 }
 func (f fakeLookup) CreatedThisRun(owner, repo string) bool { return owner+"/"+repo == f.created }
 
@@ -48,7 +55,21 @@ func newGuard(mut func(*policy.Policy)) (*Guard, *okTransport) {
 	}
 	base, _ := url.Parse("https://api.github.com")
 	ot := &okTransport{}
-	return &Guard{Base: ot, BaseURL: base, Policy: p, Lookup: fakeLookup{prs: map[int]bool{1: true}}}, ot
+	return &Guard{Base: ot, BaseURL: base, Policy: p, Lookup: fakeLookup{
+		prs: map[int]bool{1: true},
+		pullBases: map[int]string{
+			1:  "main",
+			10: "develop",
+			11: "staging",
+			12: "feat/parent",
+			13: "trunk",
+			14: "master",
+			15: "production",
+			16: "prod",
+			17: "MAIN",
+			18: "release/1.0",
+		},
+	}}, ot
 }
 
 func allCaps(p *policy.Policy) {
@@ -225,6 +246,45 @@ func TestPullRequests(t *testing.T) {
 	expectDenied(t, g, "POST", "/repos/alice/x/issues/2/comments", `{"body":"hi"}`) // #2 is an issue
 	expectAllowed(t, g, "POST", "/repos/alice/x/issues/1/labels", `{"labels":["bug"]}`)
 	expectDenied(t, g, "PUT", "/repos/alice/x/issues/1/labels", `{"labels":[]}`) // replacing would remove labels
+}
+
+func TestMergePull(t *testing.T) {
+	g, _ := newGuard(nil)
+
+	// Non-protected targets are allowed (with or without body options).
+	expectAllowed(t, g, "PUT", "/repos/alice/x/pulls/10/merge", ``)
+	expectAllowed(t, g, "PUT", "/repos/alice/x/pulls/10/merge", `{}`)
+	expectAllowed(t, g, "PUT", "/repos/alice/x/pulls/10/merge", `{"merge_method":"squash","commit_title":"t","commit_message":"m","sha":"abc"}`)
+	expectAllowed(t, g, "PUT", "/repos/alice/x/pulls/11/merge", `{"merge_method":"merge"}`)
+	expectAllowed(t, g, "PUT", "/repos/alice/x/pulls/12/merge", `{"merge_method":"rebase"}`)
+
+	// Default branch ("trunk") and main/master/production/prod are always denied.
+	for _, n := range []int{1, 13, 14, 15, 16, 17} {
+		expectDenied(t, g, "PUT", fmt.Sprintf("/repos/alice/x/pulls/%d/merge", n), `{}`)
+	}
+
+	// Unknown PR or invalid body/method is denied.
+	expectDenied(t, g, "PUT", "/repos/alice/x/pulls/999/merge", `{}`)
+	expectDenied(t, g, "PUT", "/repos/alice/x/pulls/10/merge", `{"merge_method":"fast-forward"}`)
+	expectDenied(t, g, "PUT", "/repos/alice/x/pulls/10/merge", `{"delete_branch":true}`)
+
+	// Read-only or non-writable repo is denied.
+	expectDenied(t, g, "PUT", "/repos/golang/go/pulls/10/merge", `{}`)
+	expectDenied(t, g, "PUT", "/repos/bob/x/pulls/10/merge", `{}`)
+
+	// Policy can add more blocked merge targets.
+	g2, _ := newGuard(func(p *policy.Policy) {
+		p.ProtectedMergeBranches = []string{"staging", "release/*"}
+	})
+	expectDenied(t, g2, "PUT", "/repos/alice/x/pulls/11/merge", `{}`)
+	expectDenied(t, g2, "PUT", "/repos/alice/x/pulls/18/merge", `{}`)
+	expectAllowed(t, g2, "PUT", "/repos/alice/x/pulls/10/merge", `{}`)
+
+	// Turning pr_merge off denies all merges.
+	g3, _ := newGuard(func(p *policy.Policy) {
+		p.Capabilities[string(policy.CapPRMerge)] = false
+	})
+	expectDenied(t, g3, "PUT", "/repos/alice/x/pulls/10/merge", `{}`)
 }
 
 func TestGraphQLExactMatch(t *testing.T) {

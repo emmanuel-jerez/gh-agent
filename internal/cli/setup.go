@@ -30,15 +30,17 @@ type capView struct {
 }
 
 type policyView struct {
-	Source            string    `json:"source"`
-	SystemManaged     bool      `json:"system_managed"`
-	Capabilities      []capView `json:"capabilities"`
-	Repos             []string  `json:"repos"`
-	ReadOnlyRepos     []string  `json:"read_only_repos"`
-	ProtectedBranches []string  `json:"protected_branches"`
-	RepoCreateOwners  []string  `json:"repo_create_owners"`
-	RepoCreate        any       `json:"repo_create"`
-	NeverAllowed      []string  `json:"never_allowed"`
+	Source                       string    `json:"source"`
+	SystemManaged                bool      `json:"system_managed"`
+	Capabilities                 []capView `json:"capabilities"`
+	Repos                        []string  `json:"repos"`
+	ReadOnlyRepos                []string  `json:"read_only_repos"`
+	ProtectedBranches            []string  `json:"protected_branches"`
+	AlwaysProtectedMergeBranches []string  `json:"always_protected_merge_branches"`
+	ProtectedMergeBranches       []string  `json:"protected_merge_branches"`
+	RepoCreateOwners             []string  `json:"repo_create_owners"`
+	RepoCreate                   any       `json:"repo_create"`
+	NeverAllowed                 []string  `json:"never_allowed"`
 }
 
 func newPolicyCmd(a *app) *cobra.Command {
@@ -53,8 +55,11 @@ func newPolicyCmd(a *app) *cobra.Command {
 			}
 			v := policyView{
 				Source: p.Source, SystemManaged: p.SystemManaged, Repos: p.Repos, ReadOnlyRepos: p.ReadOnlyRepos,
-				ProtectedBranches: p.ProtectedBranches, RepoCreateOwners: p.RepoCreateOwners,
-				RepoCreate: p.RepoCreate, NeverAllowed: policy.NeverAllowed,
+				ProtectedBranches:            p.ProtectedBranches,
+				AlwaysProtectedMergeBranches: policy.AlwaysProtectedMergeBranches,
+				ProtectedMergeBranches:       p.ProtectedMergeBranches,
+				RepoCreateOwners:             p.RepoCreateOwners,
+				RepoCreate:                   p.RepoCreate, NeverAllowed: policy.NeverAllowed,
 			}
 			for _, c := range policy.Catalog {
 				v.Capabilities = append(v.Capabilities, capView{string(c.Name), p.Allows(c.Name), string(c.Risk), c.Summary})
@@ -79,6 +84,9 @@ func newPolicyCmd(a *app) *cobra.Command {
 				fmt.Fprintf(w, "\nWritable repos:      %s\n", strings.Join(p.Repos, ", "))
 				fmt.Fprintf(w, "Read-only repos:     %s\n", ro)
 				fmt.Fprintf(w, "Never a PR head:     each repo's default branch, %s\n", strings.Join(p.ProtectedBranches, ", "))
+				mergeTargets := append([]string{"each repo's default branch"}, policy.AlwaysProtectedMergeBranches...)
+				mergeTargets = append(mergeTargets, p.ProtectedMergeBranches...)
+				fmt.Fprintf(w, "Never a merge target: %s\n", strings.Join(mergeTargets, ", "))
 				fmt.Fprintf(w, "New repos under:     %s\n", strings.Join(p.RepoCreateOwners, ", "))
 				rc := p.RepoCreate
 				if rc.Protect {

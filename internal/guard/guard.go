@@ -39,6 +39,8 @@ type Lookup interface {
 	IsPullRequest(ctx context.Context, owner, repo string, number int) (bool, error)
 	// PullNodeID returns the GraphQL ID of pull request #number.
 	PullNodeID(ctx context.Context, owner, repo string, number int) (string, error)
+	// PullBaseBranch returns the base branch name of pull request #number.
+	PullBaseBranch(ctx context.Context, owner, repo string, number int) (string, error)
 	// CreatedThisRun reports whether this process created owner/repo.
 	CreatedThisRun(owner, repo string) bool
 }
@@ -135,6 +137,7 @@ var routes = []*route{
 	// Pull requests.
 	{method: "POST", path: "/repos/{owner}/{repo}/pulls", caps: []policy.Capability{policy.CapPRCreate}, write: true, check: checkCreatePull},
 	{method: "PATCH", path: "/repos/{owner}/{repo}/pulls/{n}", caps: prUpdate, write: true, check: checkUpdatePull},
+	{method: "PUT", path: "/repos/{owner}/{repo}/pulls/{n}/merge", caps: []policy.Capability{policy.CapPRMerge}, write: true, check: checkMergePull},
 	{method: "POST", path: "/repos/{owner}/{repo}/pulls/{n}/requested_reviewers", caps: []policy.Capability{policy.CapPREdit}, write: true, check: keysOnly("reviewers", "team_reviewers")},
 	{method: "POST", path: "/repos/{owner}/{repo}/issues/{n}/comments", caps: []policy.Capability{policy.CapPRComment}, write: true, check: onPR(keysOnly("body"))},
 	{method: "POST", path: "/repos/{owner}/{repo}/issues/{n}/labels", caps: []policy.Capability{policy.CapPREdit}, write: true, check: onPR(keysOnly("labels"))},
@@ -562,6 +565,44 @@ func checkUpdatePull(g *Guard, r *http.Request, p params, body []byte) error {
 		default:
 			return Deny(fmt.Sprintf("unknown pull request state %q", state), "")
 		}
+	}
+	return nil
+}
+
+func checkMergePull(g *Guard, r *http.Request, p params, body []byte) error {
+	if len(body) > 0 {
+		m, err := object(body)
+		if err != nil {
+			return err
+		}
+		if err := onlyKeys(m, "commit_title", "commit_message", "sha", "merge_method"); err != nil {
+			return err
+		}
+		if _, ok := m["merge_method"]; ok {
+			method, ok := str(m, "merge_method")
+			if !ok {
+				return Deny("field \"merge_method\" must be a string", "")
+			}
+			switch method {
+			case "merge", "squash", "rebase":
+			default:
+				return Deny(fmt.Sprintf("unknown merge_method %q", method), "")
+			}
+		}
+	}
+	base, err := g.Lookup.PullBaseBranch(r.Context(), p.owner, p.repo, p.n)
+	if err != nil {
+		return Deny(fmt.Sprintf("could not look up pull request #%d: %v", p.n, err), "")
+	}
+	if base == "" {
+		return Deny(fmt.Sprintf("could not determine base branch of pull request #%d", p.n), "")
+	}
+	def, err := g.Lookup.DefaultBranch(r.Context(), p.owner, p.repo)
+	if err != nil {
+		return Deny(fmt.Sprintf("could not look up the default branch: %v", err), "")
+	}
+	if prot, why := g.Policy.MergeTargetProtected(base, def); prot {
+		return Deny(fmt.Sprintf("merging into %q is not allowed: it is %s", base, why), "a human must merge pull requests into protected branches")
 	}
 	return nil
 }

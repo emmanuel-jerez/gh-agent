@@ -45,14 +45,19 @@ type fakeRepo struct {
 }
 
 type fakePull struct {
-	Number int
-	Title  string
-	Body   string
-	Head   string
-	Base   string
-	State  string
-	Draft  bool
-	Labels []string
+	Number       int
+	Title        string
+	Body         string
+	Head         string
+	Base         string
+	State        string
+	Draft        bool
+	Merged       bool
+	MergeMethod  string
+	MergeTitle   string
+	MergeMessage string
+	MergeSHA     string
+	Labels       []string
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -241,10 +246,11 @@ func pipeGit(t *testing.T, dir, stdin string, args ...string) string {
 }
 
 var (
-	pullNumRe  = regexp.MustCompile(`^/pulls/(\d+)$`)
-	pullSubRe  = regexp.MustCompile(`^/pulls/(\d+)/(requested_reviewers|reviews|comments)$`)
-	issueSubRe = regexp.MustCompile(`^/issues/(\d+)/(comments|labels)$`)
-	commitRe   = regexp.MustCompile(`^/commits/([0-9a-f]+)/(check-runs|status)$`)
+	pullNumRe   = regexp.MustCompile(`^/pulls/(\d+)$`)
+	pullMergeRe = regexp.MustCompile(`^/pulls/(\d+)/merge$`)
+	pullSubRe   = regexp.MustCompile(`^/pulls/(\d+)/(requested_reviewers|reviews|comments)$`)
+	issueSubRe  = regexp.MustCompile(`^/issues/(\d+)/(comments|labels)$`)
+	commitRe    = regexp.MustCompile(`^/commits/([0-9a-f]+)/(check-runs|status)$`)
 )
 
 func (f *fakeGitHub) pullJSON(rp *fakeRepo, p *fakePull) map[string]any {
@@ -254,7 +260,7 @@ func (f *fakeGitHub) pullJSON(rp *fakeRepo, p *fakePull) map[string]any {
 	}
 	return map[string]any{
 		"number": p.Number, "node_id": fmt.Sprintf("PR_kw%d", p.Number), "title": p.Title, "body": p.Body,
-		"state": p.State, "draft": p.Draft, "html_url": fmt.Sprintf("https://github.example/%s/%s/pull/%d", rp.owner, rp.name, p.Number),
+		"state": p.State, "draft": p.Draft, "merged": p.Merged, "html_url": fmt.Sprintf("https://github.example/%s/%s/pull/%d", rp.owner, rp.name, p.Number),
 		"head": map[string]string{"ref": p.Head, "sha": f.refSHA(rp.owner, rp.name, p.Head)}, "base": map[string]string{"ref": p.Base},
 		"user": map[string]string{"login": f.login}, "labels": labels,
 	}
@@ -355,6 +361,30 @@ func (f *fakeGitHub) repoRoute(w http.ResponseWriter, r *http.Request, rp *fakeR
 			}
 		}
 		writeJSON(w, 200, f.pullJSON(rp, p))
+	case pullMergeRe.MatchString(rest) && method == "PUT":
+		p := f.findPull(rp, pullMergeRe.FindStringSubmatch(rest)[1])
+		if p == nil {
+			notFound(w)
+			return
+		}
+		var req struct {
+			CommitTitle   string `json:"commit_title"`
+			CommitMessage string `json:"commit_message"`
+			SHA           string `json:"sha"`
+			MergeMethod   string `json:"merge_method"`
+		}
+		json.Unmarshal(body, &req)
+		p.State = "closed"
+		p.Merged = true
+		p.MergeMethod = req.MergeMethod
+		p.MergeTitle = req.CommitTitle
+		p.MergeMessage = req.CommitMessage
+		p.MergeSHA = req.SHA
+		sha := f.refSHA(rp.owner, rp.name, p.Head)
+		if sha == "" {
+			sha = "merged1234567890"
+		}
+		writeJSON(w, 200, map[string]any{"sha": sha, "merged": true, "message": "Pull Request successfully merged"})
 	case pullSubRe.MatchString(rest):
 		writeJSON(w, map[string]int{"GET": 200, "POST": 201}[method], []any{})
 	case issueSubRe.MatchString(rest):
