@@ -60,7 +60,7 @@ var Catalog = []CapInfo{
 	{CapPRCreate, RiskCreate, true, "Open pull requests"},
 	{CapPREdit, RiskModify, true, "Edit PR title/body/base, toggle draft, add labels, reviewers, assignees"},
 	{CapPRComment, RiskCreate, true, "Comment on pull requests"},
-	{CapPRMerge, RiskModify, true, "Merge pull requests (never into the default branch, main, master, production, or prod)"},
+	{CapPRMerge, RiskModify, false, "Merge pull requests (never into the default branch, main, master, production, or prod)"},
 	{CapPRReopen, RiskModify, true, "Reopen closed pull requests"},
 	{CapPRClose, RiskReversible, false, "Close pull requests (they can be reopened)"},
 }

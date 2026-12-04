@@ -18,6 +18,8 @@ type fakeLookup struct {
 	prs       map[int]bool
 	pullBases map[int]string
 	created   string
+	// noDefault makes DefaultBranch fail; emptyDefault makes it return "".
+	noDefault, emptyDefault bool
 }
 
 func (f fakeLookup) PullNodeID(_ context.Context, owner, repo string, n int) (string, error) {
@@ -32,6 +34,12 @@ func (f fakeLookup) PullBaseBranch(_ context.Context, _, _ string, n int) (strin
 func (f fakeLookup) CreatedThisRun(owner, repo string) bool { return owner+"/"+repo == f.created }
 
 func (f fakeLookup) DefaultBranch(context.Context, string, string) (string, error) {
+	switch {
+	case f.noDefault:
+		return "", fmt.Errorf("lookup failed")
+	case f.emptyDefault:
+		return "", nil
+	}
 	return "trunk", nil
 }
 func (f fakeLookup) IsPullRequest(_ context.Context, _, _ string, n int) (bool, error) {
@@ -249,8 +257,14 @@ func TestPullRequests(t *testing.T) {
 	expectDenied(t, g, "PUT", "/repos/alice/x/issues/1/labels", `{"labels":[]}`) // replacing would remove labels
 }
 
+func allowMerge(p *policy.Policy) { p.Capabilities[string(policy.CapPRMerge)] = true }
+
 func TestMergePull(t *testing.T) {
-	g, _ := newGuard(nil)
+	// pr_merge is off by default.
+	g0, _ := newGuard(nil)
+	expectDenied(t, g0, "PUT", "/repos/alice/x/pulls/10/merge", `{}`)
+
+	g, _ := newGuard(allowMerge)
 
 	// Non-protected targets are allowed (with or without body options).
 	expectAllowed(t, g, "PUT", "/repos/alice/x/pulls/10/merge", ``)
@@ -275,17 +289,24 @@ func TestMergePull(t *testing.T) {
 
 	// Policy can add more blocked merge targets.
 	g2, _ := newGuard(func(p *policy.Policy) {
+		allowMerge(p)
 		p.ProtectedMergeBranches = []string{"staging", "release/*"}
 	})
 	expectDenied(t, g2, "PUT", "/repos/alice/x/pulls/11/merge", `{}`)
 	expectDenied(t, g2, "PUT", "/repos/alice/x/pulls/18/merge", `{}`)
 	expectAllowed(t, g2, "PUT", "/repos/alice/x/pulls/10/merge", `{}`)
 
-	// Turning pr_merge off denies all merges.
-	g3, _ := newGuard(func(p *policy.Policy) {
-		p.Capabilities[string(policy.CapPRMerge)] = false
-	})
-	expectDenied(t, g3, "PUT", "/repos/alice/x/pulls/10/merge", `{}`)
+	// A failed or empty default-branch lookup fails closed.
+	for _, lk := range []func(*fakeLookup){
+		func(l *fakeLookup) { l.noDefault = true },
+		func(l *fakeLookup) { l.emptyDefault = true },
+	} {
+		g4, _ := newGuard(allowMerge)
+		l := g4.Lookup.(fakeLookup)
+		lk(&l)
+		g4.Lookup = l
+		expectDenied(t, g4, "PUT", "/repos/alice/x/pulls/10/merge", `{}`)
+	}
 }
 
 func TestGraphQLExactMatch(t *testing.T) {

@@ -42,9 +42,9 @@ pr_create           = true   # open pull requests
 pr_comment          = true   # comment on pull requests
 # modify
 pr_edit             = true   # edit PR title/body/base, draft/ready, add labels/reviewers/assignees
-pr_merge            = true   # merge PRs (never into default branch, main, master, production, or prod)
 pr_reopen           = true   # reopen closed pull requests
 repo_protect        = false  # add gh-agent's rulesets to existing repositories
+pr_merge            = false  # merge PRs (never into default branch, main, master, production, or prod)
 # reversible
 pr_close            = false  # close pull requests (they can be reopened)
 

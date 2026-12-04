@@ -9,11 +9,11 @@ itself (clone, fetch, push, create or delete branches and tags) is left to
 git. Those git operations are kept safe by the GitHub rulesets gh-agent adds to the
 repositories it creates, which GitHub enforces no matter which tool pushes.
 
-| gh-agent can | gh-agent can't (never allowed) |
+| gh-agent can | gh-agent can't (by design) |
 |---|---|
 | Create repos (off by default; needs Administration: write), with guardrail rulesets | Anything git does: clone, fetch, push, branches, tags |
 | Open PRs; edit title/body/base, draft/ready; add labels, reviewers, assignees; comment | Merge PRs into the default branch, `main`, `master`, `production`, or `prod` |
-| Merge PRs into non-protected branches (e.g. `develop`, `staging`, feature branches) | Delete anything: repos, comments, labels, branches |
+| Merge PRs into non-protected branches such as `develop`, `staging`, or feature branches (off by default) | Delete anything: repos, comments, labels, branches |
 | Read repos, PRs, diffs, reviews, CI checks, issues | Change visibility, settings, collaborators, secrets, webhooks |
 | Close/reopen PRs (close is off by default) | Make arbitrary API calls (there is no `gh-agent api`) |
 
@@ -123,9 +123,9 @@ Create a fine-grained personal access token at
     gh-agent never does that, but a leaked token could.
   - Everything else: no access.
 
-Know what one token means. gh-agent's commands still cannot merge into the
-default branch (or `main`, `master`, `production`, `prod`), commit directly, or
-delete, because the guard refuses those outright. The token itself can do whatever its
+Know what one token means. gh-agent's commands still cannot commit or delete,
+because there is no code for it, and they refuse to merge into the default
+branch, `main`, `master`, `production`, or `prod`. The token itself can do whatever its
 permissions allow: with Contents and Pull requests both writable, someone who
 holds the raw token can merge a pull request or commit through the API. What
 limits that is on GitHub's side: the rulesets, and a separate agent account
@@ -145,7 +145,7 @@ git push -u origin fix/login-timeout
 gh-agent pr create --title "Fix login timeout" --body "What and why"
 gh-agent pr checks                               # CI results
 gh-agent pr edit --append-body "Also fixed X"    # more commits: just git push again
-gh-agent pr merge                                # merge into non-main branches (never main/master/production/prod)
+gh-agent pr merge                                # if pr_merge is on: merge into non-protected branches
 ```
 
 Exit codes: `0` ok, `1` error, `2` usage error, `3` **denied by policy**.
@@ -186,9 +186,10 @@ Paste this into your agent instructions (`CLAUDE.md`, `AGENTS.md`, …):
 - Start with `gh-agent status`. Run `gh-agent policy` to see what you're allowed to do.
 - Never work on main. `git switch -c <type>/<name>`, commit, then
   `git push -u origin <branch>` and `gh-agent pr create`.
-- You can merge pull requests into non-protected branches with `gh-agent pr merge`;
-  merging into the default branch, `main`, `master`, `production`, or `prod` is
-  always refused and stays with a human.
+- If `gh-agent policy` shows `pr_merge` on, you can merge pull requests into
+  non-protected branches with `gh-agent pr merge`; merging into the default
+  branch, `main`, `master`, `production`, or `prod` is always refused and stays
+  with a human.
 - Never force-push, delete branches, or push to main; GitHub will refuse, and
   you shouldn't try to work around it.
 - If `gh-agent` exits with code 3 ("denied"), don't look for a workaround. Say what
@@ -200,8 +201,9 @@ Paste this into your agent instructions (`CLAUDE.md`, `AGENTS.md`, …):
 ## Keeping agents off `main`
 
 1. **gh-agent has no path to main.** `gh-agent pr merge` (and `internal/guard`
-   below it) always refuses to merge any PR targeting the repository's default
-   branch, `main`, `master`, `production`, or `prod`, regardless of policy. It
+   below it) refuses to merge any PR whose base is the repository's default
+   branch, `main`, `master`, `production`, or `prod`, regardless of policy
+   (but see the base-branch race under "Limits to know"). It
    also has no Contents API (which can commit straight to a branch), no
    ref-update API, and no GraphQL beyond two exact-match documents for
    draft/ready. It refuses to open a PR *from* the default branch or a
@@ -238,6 +240,12 @@ Limits to know:
 - **Rulesets with no bypass apply to you too.** With "no deletion on any
   branch", merged branches aren't auto-deleted. Clean up by temporarily
   disabling that ruleset, or set `protect_all_branches = false`.
+- **The merge check can race a base change.** GitHub's merge API can pin the
+  head commit but not the base branch, so gh-agent reads the PR's base, checks
+  it, and then merges. If the base is changed to `main` between those two
+  requests (by `gh-agent pr edit --base`, the web UI, or anything else), the
+  merge lands in `main`. Only a ruleset that requires an approval on `main`,
+  with a separate agent account, closes that window.
 - **Local work isn't covered.** `git reset --hard`, `git clean`, and
   `git branch -D` can destroy work on the machine. Claude Code deny rules
   (below) catch the obvious cases.
@@ -298,10 +306,11 @@ keys are errors, so a typo can't silently change access.
 |---|---|---|
 | `read` | on | read-only |
 | `pr_create`, `pr_comment` | on | create |
-| `pr_edit`, `pr_merge`, `pr_reopen` | on | modify (`pr_merge` never targets default branch, `main`, `master`, `production`, `prod`) |
+| `pr_edit`, `pr_reopen` | on | modify |
 | `repo_create_private` | off | create (token needs Administration: write) |
 | `repo_create_public` | off | create (anything pushed becomes world-readable) |
 | `repo_protect` | off | modify |
+| `pr_merge` | off | modify (never into the default branch, `main`, `master`, `production`, or `prod`; a merge can't be undone) |
 | `pr_close` | off | reversible |
 
 Other settings: `repos` / `read_only_repos` (globs, `@me` = token owner),

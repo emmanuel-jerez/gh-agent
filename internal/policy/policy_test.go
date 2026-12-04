@@ -95,6 +95,25 @@ func TestRepoMatching(t *testing.T) {
 	}
 }
 
+// A policy file written before pr_merge existed must not gain it on upgrade:
+// Parse decodes on top of Default(), so the default is what such files get.
+func TestPRMergeOffForExistingPolicyFiles(t *testing.T) {
+	p, err := Parse("[capabilities]\npr_edit = true\npr_close = true\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Allows(CapPRMerge) {
+		t.Fatal("pr_merge must stay off unless a policy file turns it on")
+	}
+	p, err = Parse("[capabilities]\npr_merge = true\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Allows(CapPRMerge) {
+		t.Fatal("pr_merge = true should turn it on")
+	}
+}
+
 func TestBranchProtected(t *testing.T) {
 	p := Default()
 	for _, b := range []string{"main", "MAIN", "Master", "production", "PROD", "trunk-default"} {

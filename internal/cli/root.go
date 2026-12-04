@@ -21,7 +21,7 @@ Typical workflow:
   git push -u origin fix/login-timeout
   gh-agent pr create --title "Fix login timeout" --body "Why and what changed"
   gh-agent pr checks                         # see CI results for the branch's PR
-  gh-agent pr merge                          # merge into non-protected branches (never main/master/production/prod)
+  gh-agent pr merge                          # if pr_merge is on: merge into non-protected branches
 
 Run "gh-agent policy" to see exactly what is allowed on this machine.
 
