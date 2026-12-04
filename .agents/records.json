@@ -1,0 +1,13 @@
+{
+  "entry": "AGENTS.md",
+  "topics": "docs/agents",
+  "decisions": "docs/decisions",
+  "bugs": "docs/bugs",
+  "classes": "docs/bugs/classes.md",
+  "documents": [],
+  "citers": [],
+  "guards": [],
+  "guardRequirements": [],
+  "budgets": {},
+  "checkAreas": true
+}
