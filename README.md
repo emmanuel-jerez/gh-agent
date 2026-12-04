@@ -189,7 +189,7 @@ Paste this into your agent instructions (`CLAUDE.md`, `AGENTS.md`, …):
 - If `gh-agent policy` shows `pr_merge` on, you can merge pull requests into
   non-protected branches with `gh-agent pr merge`; merging into the default
   branch, `main`, `master`, `production`, `prod`, or a branch listed in the
-  policy's `protected_merge_branches` is always refused and stays with a human.
+  policy's `protected_merge_branches` is refused and stays with a human.
 - Never force-push, delete branches, or push to main; GitHub will refuse, and
   you shouldn't try to work around it.
 - If `gh-agent` exits with code 3 ("denied"), don't look for a workaround. Say what
@@ -200,7 +200,7 @@ Paste this into your agent instructions (`CLAUDE.md`, `AGENTS.md`, …):
 
 ## Keeping agents off `main`
 
-1. **gh-agent has no path to main.** `gh-agent pr merge` (and `internal/guard`
+1. **gh-agent refuses to merge into main.** `gh-agent pr merge` (and `internal/guard`
    below it) refuses to merge any PR whose base is the repository's default
    branch, `main`, `master`, `production`, or `prod`, regardless of policy
    (but see the base-branch race under "Limits to know"). It

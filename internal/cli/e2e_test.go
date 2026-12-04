@@ -539,7 +539,7 @@ func TestPRMerge(t *testing.T) {
 	extraBlocked.ProtectedMergeBranches = []string{"staging"}
 	_, errOut, code = f.run(clone, extraBlocked, "pr", "merge")
 	expectCode(t, exitDenied, "", errOut, code, "pr merge -> extra protected target staging")
-	if rp.pulls[stagingPRNum-1].Merged {
+	if rp.pulls[stagingPRNum-1].Merged || f.sawRequest("PUT /repos/alice/demo/pulls/"+strconv.Itoa(stagingPRNum)+"/merge") {
 		t.Fatal("PR targeting staging should have been denied by policy")
 	}
 

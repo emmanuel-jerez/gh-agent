@@ -390,7 +390,8 @@ func newPRMergeCmd(a *app) *cobra.Command {
 		Short: "Merge a pull request (never into default branch, main, master, production, or prod)",
 		Long: `Merge a pull request into its base branch. Merging into a repository's default
 branch, main, master, production, prod, or any branch in policy's
-protected_merge_branches is always refused.
+protected_merge_branches is refused. The check reads the base branch just
+before merging; GitHub cannot pin it, so a base change in between is not caught.
 
 GitHub's own repository rulesets and branch settings govern merge methods,
 reviews, and checks. Branches are never deleted by gh-agent.`,
