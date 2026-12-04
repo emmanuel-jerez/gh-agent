@@ -275,13 +275,18 @@ func (p *Policy) validate() error {
 			return fmt.Errorf("repo_create_owners entry %q must be an account or org name", o)
 		}
 	}
-	for _, pat := range p.ProtectedMergeBranches {
-		trimmed := strings.TrimSpace(pat)
-		if trimmed == "" || trimmed != pat {
-			return fmt.Errorf("protected_merge_branches entry %q must be a non-empty branch pattern without leading or trailing whitespace", pat)
-		}
-		if strings.HasPrefix(strings.ToLower(pat), "refs/") {
-			return fmt.Errorf("protected_merge_branches entry %q must use the short branch name, not refs/...", pat)
+	for field, pats := range map[string][]string{
+		"protected_branches":       p.ProtectedBranches,
+		"protected_merge_branches": p.ProtectedMergeBranches,
+	} {
+		for _, pat := range pats {
+			trimmed := strings.TrimSpace(pat)
+			if trimmed == "" || trimmed != pat {
+				return fmt.Errorf("%s entry %q must be a non-empty branch pattern without leading or trailing whitespace", field, pat)
+			}
+			if strings.HasPrefix(strings.ToLower(pat), "refs/") {
+				return fmt.Errorf("%s entry %q must use the short branch name, not refs/...", field, pat)
+			}
 		}
 	}
 	if p.RepoCreate.RequiredApprovals < 0 || p.RepoCreate.RequiredApprovals > 10 {
@@ -331,10 +336,27 @@ func (p *Policy) CanCreateIn(owner string) bool {
 	return false
 }
 
-// BranchProtected reports whether branch is off-limits, and why. Matching is
-// case-insensitive on purpose: "Main" is treated the same as "main".
+func normalizeBranchRef(ref string) string {
+	s := strings.TrimSpace(ref)
+	if len(s) >= len("refs/heads/") && strings.EqualFold(s[:len("refs/heads/")], "refs/heads/") {
+		s = strings.TrimSpace(s[len("refs/heads/"):])
+	}
+	return s
+}
+
+// BranchProtected reports whether branch is off-limits as a PR head, and why.
+// Matching is case-insensitive and fails closed when branch or defaultBranch is
+// empty.
 func (p *Policy) BranchProtected(branch, defaultBranch string) (bool, string) {
-	if defaultBranch != "" && strings.EqualFold(branch, defaultBranch) {
+	branch = normalizeBranchRef(branch)
+	defaultBranch = normalizeBranchRef(defaultBranch)
+	if branch == "" {
+		return true, "an unknown branch"
+	}
+	if defaultBranch == "" {
+		return true, "an unverified branch (repository default branch is unknown)"
+	}
+	if strings.EqualFold(branch, defaultBranch) {
 		return true, "the repository's default branch"
 	}
 	for _, pat := range p.ProtectedBranches {
@@ -343,14 +365,6 @@ func (p *Policy) BranchProtected(branch, defaultBranch string) (bool, string) {
 		}
 	}
 	return false, ""
-}
-
-func normalizeBranchRef(ref string) string {
-	s := strings.TrimSpace(ref)
-	if len(s) >= len("refs/heads/") && strings.EqualFold(s[:len("refs/heads/")], "refs/heads/") {
-		s = s[len("refs/heads/"):]
-	}
-	return s
 }
 
 // MergeTargetProtected reports whether a pull request targeting base may not

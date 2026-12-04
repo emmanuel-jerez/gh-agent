@@ -54,6 +54,8 @@ func TestBadPatterns(t *testing.T) {
 		`repos = ["alice"]`,
 		`repos = ["a/b/c"]`,
 		`repo_create_owners = ["a/b"]`,
+		`protected_branches = [""]`,
+		`protected_branches = ["refs/heads/main"]`,
 		`protected_merge_branches = [""]`,
 		`protected_merge_branches = [" staging "]`,
 		`protected_merge_branches = ["refs/heads/staging"]`,
@@ -116,13 +118,19 @@ func TestMergeTargetProtected(t *testing.T) {
 	p := Default()
 	// Always blocked even with an empty policy list, including refs/heads/ prefixes and empty/whitespace.
 	p.ProtectedMergeBranches = nil
-	for _, b := range []string{"", "   ", "main", "MAIN", "refs/heads/main", "refs/heads/trunk-default", "master", "Master", "production", "PRODUCTION", "prod", "Prod", "trunk-default"} {
+	for _, b := range []string{"", "   ", "refs/heads/ ", "refs/heads/ main", "main", "MAIN", "refs/heads/main", "refs/heads/trunk-default", "master", "Master", "production", "PRODUCTION", "prod", "Prod", "trunk-default"} {
 		if prot, _ := p.MergeTargetProtected(b, "trunk-default"); !prot {
 			t.Errorf("%q should always be protected as a merge target", b)
 		}
 	}
 	if prot, _ := p.MergeTargetProtected("develop", ""); !prot {
 		t.Error("MergeTargetProtected should fail closed when defaultBranch is empty")
+	}
+	if prot, _ := p.BranchProtected("develop", ""); !prot {
+		t.Error("BranchProtected should fail closed when defaultBranch is empty")
+	}
+	if prot, _ := p.BranchProtected("refs/heads/ main", "main"); !prot {
+		t.Error("BranchProtected should normalize refs/heads/ and whitespace")
 	}
 	for _, b := range []string{"develop", "staging", "release/1.0", "feat/parent", "mainline", "prod-hotfix", "fix/main"} {
 		if prot, why := p.MergeTargetProtected(b, "main"); prot {
