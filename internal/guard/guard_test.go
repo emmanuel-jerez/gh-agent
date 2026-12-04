@@ -404,7 +404,7 @@ func TestMergeRequestShape(t *testing.T) {
 }
 
 func TestMergeNeedsCapabilityWritableRepoAndKnownPR(t *testing.T) {
-	g, _ := mergeGuard(func(p *policy.Policy) { p.Capabilities[string(policy.CapPRMerge)] = false })
+	g, _ := mergeGuard(func(p *policy.Policy) { p.Capabilities["pr_merge"] = false })
 	expectDeniedWith(t, g, "PUT", "/repos/alice/x/pulls/1/merge", mergeBody("squash"), "pr_merge is turned off")
 
 	g, _ = mergeGuard(nil)

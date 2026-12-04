@@ -14,7 +14,7 @@ The README describes gh-agent for people. These rules are for agents changing it
 - **Read state the guard decides on fresh from GitHub:** a guard `Lookup` method that returns state an agent can change, such as a pull request's base, sends a new request every call and never caches (D0001).
 - **Pass GitHub's refusal through with a hint:** when GitHub refuses a write with a clear message, show that message for every status the command maps (409 as well as 405), and add what to do next, instead of predicting the refusal with extra reads (D0001).
 - **A hint never suggests what just failed:** build a hint that names an alternative from the attempt that failed, such as suggesting `--method squash` only after a rebase was refused, so the agent is not sent back to the same refusal.
-- **A guard denial names the allowed way:** give every new `Deny` in the guard a hint naming the command that does the job within the rules, as the README promises, since an agent that reached the guard directly needs to know what to use instead.
+- **A guard denial names the allowed way:** give every new `Deny` in the guard a hint naming the command that does the job within the rules, or, where none exists (a protected merge base, a failed lookup), what to do instead, as the README promises, since an agent that reached the guard directly needs to know what to use instead.
 
 ## Commands and policy
 
@@ -26,4 +26,5 @@ The README describes gh-agent for people. These rules are for agents changing it
 
 - **A refusal test checks nothing changed:** a test that a write is refused checks that no request reached the fake GitHub and the state it guards (a branch ref, a pull request) is unchanged, not only the exit code.
 - **A refusal test asserts its message:** check the denial's text names the rule that refused, since several rules exit 3.
+- **Give each test case its own fixtures:** write cases that share a setup as `t.Run` subtests that declare their fake GitHub, pull request and saved refs inside the subtest, so a case cannot check another case's state; a check against stale state can pass by accident or fail only when two setups straddle a second.
 - **Write documented values in tests as literals:** write `"main"`, `"prod"` and other documented values in tests, never the constant under test.

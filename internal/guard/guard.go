@@ -595,11 +595,11 @@ func checkMergePull(g *Guard, r *http.Request, p params, body []byte) error {
 	}
 	base, err := g.Lookup.PullBase(r.Context(), p.owner, p.repo, p.n)
 	if err != nil {
-		return Deny(fmt.Sprintf("could not look up pull request #%d's base branch: %v", p.n, err), "")
+		return Deny(fmt.Sprintf("could not look up pull request #%d's base branch: %v", p.n, err), "check the number with gh-agent pr view, then retry; if it keeps failing, run gh-agent auth status")
 	}
 	def, err := g.Lookup.DefaultBranch(r.Context(), p.owner, p.repo)
 	if err != nil {
-		return Deny(fmt.Sprintf("could not look up the default branch: %v", err), "")
+		return Deny(fmt.Sprintf("could not look up the default branch: %v", err), "retry; if it keeps failing, run gh-agent auth status")
 	}
 	if prot, why := g.Policy.MergeBaseProtected(base, def); prot {
 		return Deny(fmt.Sprintf("pull request #%d cannot be merged into %q: it is %s", p.n, base, why), "a human merges into protected branches; leave the pull request open for them")

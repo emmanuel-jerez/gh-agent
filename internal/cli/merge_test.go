@@ -174,71 +174,89 @@ func TestPRMergeWithoutMergeSettingsNamesThePermission(t *testing.T) {
 	expectNotMerged(t, f, rp, baseBefore)
 }
 
-func TestPRMergeReportsGitHubRefusals(t *testing.T) {
-	// A real conflict: both branches change the same file.
-	f := newFakeGitHub(t)
-	clone := setupClone(t, f, "demo")
-	rp := f.repo("alice", "demo")
-	pushBranch(t, clone, "stack/base")
-	mustGit(t, clone, "switch", "-q", "-c", "feat")
-	commitFile(t, clone, "shared.txt", "feature\n", "Feature side")
-	mustGit(t, clone, "push", "-q", "-u", "origin", "feat")
-	mustGit(t, clone, "switch", "-q", "stack/base")
-	commitFile(t, clone, "shared.txt", "base\n", "Base side")
-	mustGit(t, clone, "push", "-q", "origin", "stack/base")
-	mustGit(t, clone, "switch", "-q", "feat")
-	out, errOut, code := f.run(clone, nil, "pr", "create", "--title", "Conflicts", "--base", "stack/base")
-	expectCode(t, 0, out, errOut, code, "pr create")
-	baseBefore := f.refSHA("alice", "demo", "stack/base")
-	_, errOut, code = f.run(clone, nil, "pr", "merge")
-	expectCode(t, exitError, "", errOut, code, "pr merge with conflicts")
-	if !strings.Contains(errOut, "Pull Request has merge conflicts") || !strings.Contains(errOut, "update the branch") {
-		t.Errorf("should pass on GitHub's reason and say what to do: %s", errOut)
-	}
-	if rp.pulls[0].Merged || f.refSHA("alice", "demo", "stack/base") != baseBefore {
-		t.Error("a conflicting pull request was merged")
-	}
-
-	// GitHub refuses a method (here: a rebase that can't apply).
-	f = newFakeGitHub(t)
-	clone, rp = mergeSetup(t, f, "stack/base")
-	f.mergeRefusal = "This branch can't be rebased"
-	baseBefore = f.refSHA("alice", "demo", "stack/base")
-	_, errOut, code = f.run(clone, nil, "pr", "merge", "1")
-	expectCode(t, exitError, "", errOut, code, "pr merge refused by GitHub")
-	if !strings.Contains(errOut, "This branch can't be rebased") || !strings.Contains(errOut, "--method squash") {
-		t.Errorf("should pass on GitHub's reason and suggest another method: %s", errOut)
-	}
+// expectRefusedByGitHub checks that GitHub was asked once and nothing
+// merged: the pull request is unmerged and the base branch did not move.
+func expectRefusedByGitHub(t *testing.T, f *fakeGitHub, rp *fakeRepo, baseBefore string) {
+	t.Helper()
+	pr := rp.pulls[0]
 	if !f.sawRequest("PUT /repos/alice/demo/pulls/1/merge") {
-		t.Error("the merge request should have been sent once")
+		t.Error("the merge request should have been sent")
 	}
+	if pr.Merged || pr.MergeMethod != "" {
+		t.Errorf("pull request was merged (method %q)", pr.MergeMethod)
+	}
+	if got := f.refSHA("alice", "demo", pr.Base); got != baseBefore {
+		t.Errorf("base branch %s moved from %s to %s", pr.Base, baseBefore, got)
+	}
+}
 
-	// A refused squash is not answered with "try --method squash".
-	f = newFakeGitHub(t)
-	clone, _ = mergeSetup(t, f, "stack/base")
-	f.mergeRefusal = "Merge method not allowed by a ruleset"
-	_, errOut, code = f.run(clone, nil, "pr", "merge", "1", "--method", "squash")
-	expectCode(t, exitError, "", errOut, code, "pr merge --method squash refused by GitHub")
-	if !strings.Contains(errOut, "Merge method not allowed by a ruleset") || strings.Contains(errOut, "--method squash") {
-		t.Errorf("should pass on GitHub's reason without suggesting the method that failed: %s", errOut)
-	}
-	if rp.pulls[0].Merged || rp.pulls[0].MergeMethod != "" || f.refSHA("alice", "demo", "stack/base") != baseBefore {
-		t.Error("gh-agent fell back to another method or merged anyway")
-	}
+// Each case builds its own fake GitHub inside t.Run, so no case can check
+// another case's pull request or base branch.
+func TestPRMergeReportsGitHubRefusals(t *testing.T) {
+	t.Run("conflict", func(t *testing.T) {
+		// A real conflict: both branches change the same file.
+		f := newFakeGitHub(t)
+		clone := setupClone(t, f, "demo")
+		rp := f.repo("alice", "demo")
+		pushBranch(t, clone, "stack/base")
+		mustGit(t, clone, "switch", "-q", "-c", "feat")
+		commitFile(t, clone, "shared.txt", "feature\n", "Feature side")
+		mustGit(t, clone, "push", "-q", "-u", "origin", "feat")
+		mustGit(t, clone, "switch", "-q", "stack/base")
+		commitFile(t, clone, "shared.txt", "base\n", "Base side")
+		mustGit(t, clone, "push", "-q", "origin", "stack/base")
+		mustGit(t, clone, "switch", "-q", "feat")
+		out, errOut, code := f.run(clone, nil, "pr", "create", "--title", "Conflicts", "--base", "stack/base")
+		expectCode(t, 0, out, errOut, code, "pr create")
+		baseBefore := f.refSHA("alice", "demo", "stack/base")
+		_, errOut, code = f.run(clone, nil, "pr", "merge")
+		expectCode(t, exitError, "", errOut, code, "pr merge with conflicts")
+		if !strings.Contains(errOut, "Pull Request has merge conflicts") || !strings.Contains(errOut, "update the branch") {
+			t.Errorf("should pass on GitHub's reason and say what to do: %s", errOut)
+		}
+		expectRefusedByGitHub(t, f, rp, baseBefore)
+	})
 
-	// Someone pushes to the head after gh-agent read it: GitHub answers 409.
-	f = newFakeGitHub(t)
-	clone, rp = mergeSetup(t, f, "stack/base")
-	f.pushBeforeMerge = true
-	baseBefore = f.refSHA("alice", "demo", "stack/base")
-	_, errOut, code = f.run(clone, nil, "pr", "merge", "1")
-	expectCode(t, exitError, "", errOut, code, "pr merge after a push")
-	if !strings.Contains(errOut, "Head branch was modified") || !strings.Contains(errOut, "head changed after gh-agent checked it") {
-		t.Errorf("should explain the head moved: %s", errOut)
-	}
-	if rp.pulls[0].Merged || f.refSHA("alice", "demo", "stack/base") != baseBefore {
-		t.Error("merged commits gh-agent did not check")
-	}
+	t.Run("rebase refused", func(t *testing.T) {
+		f := newFakeGitHub(t)
+		clone, rp := mergeSetup(t, f, "stack/base")
+		f.mergeRefusal = "This branch can't be rebased"
+		baseBefore := f.refSHA("alice", "demo", "stack/base")
+		_, errOut, code := f.run(clone, nil, "pr", "merge", "1")
+		expectCode(t, exitError, "", errOut, code, "pr merge refused by GitHub")
+		if !strings.Contains(errOut, "This branch can't be rebased") || !strings.Contains(errOut, "--method squash") {
+			t.Errorf("should pass on GitHub's reason and suggest another method: %s", errOut)
+		}
+		expectRefusedByGitHub(t, f, rp, baseBefore)
+	})
+
+	t.Run("squash refused", func(t *testing.T) {
+		// A refused squash is not answered with "try --method squash".
+		f := newFakeGitHub(t)
+		clone, rp := mergeSetup(t, f, "stack/base")
+		f.mergeRefusal = "Merge method not allowed by a ruleset"
+		baseBefore := f.refSHA("alice", "demo", "stack/base")
+		_, errOut, code := f.run(clone, nil, "pr", "merge", "1", "--method", "squash")
+		expectCode(t, exitError, "", errOut, code, "pr merge --method squash refused by GitHub")
+		if !strings.Contains(errOut, "Merge method not allowed by a ruleset") || strings.Contains(errOut, "--method squash") {
+			t.Errorf("should pass on GitHub's reason without suggesting the method that failed: %s", errOut)
+		}
+		expectRefusedByGitHub(t, f, rp, baseBefore)
+	})
+
+	t.Run("head moved", func(t *testing.T) {
+		// Someone pushes to the head after gh-agent read it: GitHub answers 409.
+		f := newFakeGitHub(t)
+		clone, rp := mergeSetup(t, f, "stack/base")
+		f.pushBeforeMerge = true
+		baseBefore := f.refSHA("alice", "demo", "stack/base")
+		_, errOut, code := f.run(clone, nil, "pr", "merge", "1")
+		expectCode(t, exitError, "", errOut, code, "pr merge after a push")
+		if !strings.Contains(errOut, "Head branch was modified") || !strings.Contains(errOut, "head changed after gh-agent checked it") {
+			t.Errorf("should explain the head moved: %s", errOut)
+		}
+		expectRefusedByGitHub(t, f, rp, baseBefore)
+	})
 }
 
 func TestPRMergeRefusesPRsThatAreNotOpen(t *testing.T) {
