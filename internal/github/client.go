@@ -246,6 +246,11 @@ type Repo struct {
 	Archived      bool    `json:"archived"`
 	Fork          bool    `json:"fork"`
 	PushedAt      string  `json:"pushed_at,omitempty"`
+	// Merge methods the repository allows. GitHub returns them only to
+	// tokens with Contents: read and write, so nil means "not told".
+	AllowRebaseMerge *bool `json:"allow_rebase_merge,omitempty"`
+	AllowSquashMerge *bool `json:"allow_squash_merge,omitempty"`
+	AllowMergeCommit *bool `json:"allow_merge_commit,omitempty"`
 }
 
 type Branch struct {
@@ -398,6 +403,20 @@ func (c *Client) PullNodeID(ctx context.Context, owner, repo string, number int)
 		return "", err
 	}
 	return pr.NodeID, nil
+}
+
+// PullBase returns the base branch of pull request #number, read fresh from
+// GitHub on every call.
+func (c *Client) PullBase(ctx context.Context, owner, repo string, number int) (string, error) {
+	_, data, err := c.send(ctx, c.raw, request{method: "GET", path: repoPath(owner, repo) + "/pulls/" + strconv.Itoa(number)})
+	if err != nil {
+		return "", err
+	}
+	var pr PullRequest
+	if err := json.Unmarshal(data, &pr); err != nil {
+		return "", err
+	}
+	return pr.Base.Ref, nil
 }
 
 // CreatedThisRun reports whether this client created owner/repo.
@@ -572,6 +591,21 @@ func (c *Client) CreatePull(ctx context.Context, owner, repo string, np NewPull)
 func (c *Client) UpdatePull(ctx context.Context, owner, repo string, n int, fields map[string]any) (*PullRequest, error) {
 	var pr PullRequest
 	return &pr, c.do(ctx, request{method: "PATCH", path: fmt.Sprintf("%s/pulls/%d", repoPath(owner, repo), n), body: fields}, &pr)
+}
+
+// MergeResult is GitHub's answer to a merge request.
+type MergeResult struct {
+	SHA     string `json:"sha"`
+	Merged  bool   `json:"merged"`
+	Message string `json:"message"`
+}
+
+// MergePull merges pull request #n with method ("rebase", "squash", or
+// "merge"), only if its head is still sha.
+func (c *Client) MergePull(ctx context.Context, owner, repo string, n int, method, sha string) (*MergeResult, error) {
+	var res MergeResult
+	body := map[string]any{"merge_method": method, "sha": sha}
+	return &res, c.do(ctx, request{method: "PUT", path: fmt.Sprintf("%s/pulls/%d/merge", repoPath(owner, repo), n), body: body}, &res)
 }
 
 func (c *Client) AddLabels(ctx context.Context, owner, repo string, n int, labels []string) error {

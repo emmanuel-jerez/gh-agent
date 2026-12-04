@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -16,15 +18,16 @@ import (
 func newPRCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "pr",
-		Short: "Open, edit, and inspect pull requests (no merging, no deleting)",
+		Short: "Open, edit, merge, and inspect pull requests (no deleting)",
 		Long: `Work with pull requests. Commands that take a NUMBER default to the open pull
 request for the current branch when NUMBER is left out.
 
-There is intentionally no merge command: a human reviews and merges.`,
+"pr merge" merges only into bases that aren't protected; a human merges into
+the default branch and the other protected bases ("gh-agent policy" lists them).`,
 	}
 	cmd.AddCommand(
 		newPRCreateCmd(a), newPREditCmd(a), newPRDraftCmd(a, false), newPRDraftCmd(a, true),
-		newPRCommentCmd(a), newPRStateCmd(a, "closed"), newPRStateCmd(a, "open"),
+		newPRCommentCmd(a), newPRStateCmd(a, "closed"), newPRStateCmd(a, "open"), newPRMergeCmd(a),
 		newPRViewCmd(a), newPRListCmd(a), newPRDiffCmd(a), newPRChecksCmd(a),
 	)
 	return cmd
@@ -437,6 +440,139 @@ func newPRStateCmd(a *app, state string) *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&comment, "comment", "c", "", "leave a comment explaining why (needs pr_comment)")
 	return cmd
+}
+
+type mergeResult struct {
+	Number int    `json:"number"`
+	Base   string `json:"base"`
+	Method string `json:"method"`
+	SHA    string `json:"sha"`
+	Merged bool   `json:"merged"`
+	URL    string `json:"url"`
+}
+
+func newPRMergeCmd(a *app) *cobra.Command {
+	var method string
+	cmd := &cobra.Command{
+		Use:   "merge [NUMBER]",
+		Short: "Merge a pull request into a base branch that isn't protected",
+		Long: `Merge a pull request into its base branch. Merging into the repository's
+default branch, ` + strings.Join(policy.AlwaysProtectedBases, ", ") + `, or a merge_protected_bases pattern
+is refused: a human merges those.
+
+Without --method, gh-agent uses the first of ` + strings.Join(policy.MergeMethods, ", ") + ` that the
+repository allows. It never falls back to another method after GitHub refuses
+one. The merge names the head commit gh-agent checked, so commits pushed after
+that are not merged (GitHub answers 409 and nothing is merged).
+
+gh-agent does not wait for CI or approvals; GitHub enforces whatever the
+base branch's rulesets require.`,
+		Args: wrapArgs(cobra.MaximumNArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			if method != "" && !slices.Contains(policy.MergeMethods, method) {
+				return &usageError{fmt.Errorf("--method must be one of %s, got %q", strings.Join(policy.MergeMethods, ", "), method)}
+			}
+			for _, c := range []policy.Capability{policy.CapPRMerge, policy.CapRead} {
+				if err := a.require(c); err != nil {
+					return err
+				}
+			}
+			owner, repo, err := a.slug(ctx)
+			if err != nil {
+				return err
+			}
+			gh, p, err := a.client(ctx)
+			if err != nil {
+				return err
+			}
+			n, err := a.resolvePR(ctx, gh, owner, repo, args)
+			if err != nil {
+				return err
+			}
+			pr, err := gh.GetPull(ctx, owner, repo, n)
+			if err != nil {
+				return err
+			}
+			switch {
+			case pr.Merged:
+				return &hintError{fmt.Sprintf("pull request #%d is already merged", n), ""}
+			case pr.State != "open":
+				return &hintError{fmt.Sprintf("pull request #%d is %s", n, pr.State), "reopen it first with gh-agent pr reopen"}
+			case pr.Draft:
+				return &hintError{fmt.Sprintf("pull request #%d is a draft", n), "mark it ready with gh-agent pr ready, then merge"}
+			}
+			def, err := gh.DefaultBranch(ctx, owner, repo)
+			if err != nil {
+				return err
+			}
+			if prot, why := p.MergeBaseProtected(pr.Base.Ref, def); prot {
+				return deny(fmt.Sprintf("pull request #%d cannot be merged into %q: it is %s", n, pr.Base.Ref, why), "a human merges into protected branches; leave the pull request open for them")
+			}
+			info, err := gh.GetRepo(ctx, owner, repo)
+			if err != nil {
+				return err
+			}
+			chosen, err := chooseMergeMethod(info, method)
+			if err != nil {
+				return err
+			}
+			res, err := gh.MergePull(ctx, owner, repo, n, chosen, pr.Head.SHA)
+			if err != nil {
+				return explainMergeError(err, n, chosen)
+			}
+			if !res.Merged {
+				return &hintError{fmt.Sprintf("GitHub did not merge pull request #%d: %s", n, res.Message), ""}
+			}
+			out := mergeResult{Number: n, Base: pr.Base.Ref, Method: chosen, SHA: res.SHA, Merged: true, URL: pr.HTMLURL}
+			return a.emit(out, func(w io.Writer) {
+				fmt.Fprintf(w, "Merged #%d into %s (%s): %s\n", n, pr.Base.Ref, chosen, res.SHA)
+			})
+		},
+	}
+	cmd.Flags().StringVar(&method, "method", "", "merge method: "+strings.Join(policy.MergeMethods, ", ")+" (default: the first the repository allows)")
+	return cmd
+}
+
+// chooseMergeMethod returns want if the repository allows it, or else the
+// first method in policy.MergeMethods it allows.
+func chooseMergeMethod(r *github.Repo, want string) (string, error) {
+	allowed := map[string]*bool{"rebase": r.AllowRebaseMerge, "squash": r.AllowSquashMerge, "merge": r.AllowMergeCommit}
+	if allowed["rebase"] == nil && allowed["squash"] == nil && allowed["merge"] == nil {
+		return "", &hintError{"GitHub did not say which merge methods this repository allows",
+			"merging needs a token with Contents: read and write on this repository; see `gh-agent auth status`"}
+	}
+	var ok []string
+	for _, m := range policy.MergeMethods {
+		if v := allowed[m]; v != nil && *v {
+			ok = append(ok, m)
+		}
+	}
+	switch {
+	case len(ok) == 0:
+		return "", &hintError{"this repository allows no merge method", ""}
+	case want == "":
+		return ok[0], nil
+	case slices.Contains(ok, want):
+		return want, nil
+	}
+	return "", &hintError{fmt.Sprintf("this repository does not allow %s merges", want), "it allows: " + strings.Join(ok, ", ")}
+}
+
+// explainMergeError adds what to do next to GitHub's refusals of a merge.
+func explainMergeError(err error, n int, method string) error {
+	var ae *github.APIError
+	if !errors.As(err, &ae) {
+		return err
+	}
+	switch ae.Status {
+	case http.StatusConflict:
+		return &hintError{fmt.Sprintf("pull request #%d's head changed after gh-agent checked it, so nothing was merged", n), "look at the new commits, then run gh-agent pr merge again"}
+	case http.StatusMethodNotAllowed:
+		return &hintError{fmt.Sprintf("GitHub refused to %s pull request #%d: %s", method, n, ae.Message),
+			"if it has conflicts, update the branch and push; if a rebase can't apply, try --method squash; a ruleset on the base may also require checks, approvals, linear history, a merge queue, or another method"}
+	}
+	return err
 }
 
 func newPRViewCmd(a *app) *cobra.Command {

@@ -21,7 +21,7 @@ func TestExampleMatchesDefaults(t *testing.T) {
 func TestUnknownKeysAreErrors(t *testing.T) {
 	for _, src := range []string{
 		"pr_merge = true",
-		"[capabilities]\npr_merge = true",
+		"[capabilities]\npr_merged = true",
 		"[capabilities]\npr_mege = true",
 		"[push]\nsecret_scan = true",
 		`push_branches = ["*"]`,
@@ -135,7 +135,73 @@ func TestGlob(t *testing.T) {
 	if !Glob("agent/*", "agent/a/b") || Glob("agent/*", "agents/x") || !Glob("*", "anything/at/all") || Glob("a.b", "aXb") {
 		t.Error("glob semantics changed")
 	}
-	if !strings.Contains(Example, "protected_branches") {
-		t.Error("example lost a key")
+	// Parse overlays the example on Default(), so a key missing from the
+	// example would still match the defaults; check the keys are written out.
+	for _, key := range []string{"protected_branches", "merge_protected_bases = []", "pr_merge            = true"} {
+		if !strings.Contains(Example, key) {
+			t.Errorf("example lost %q", key)
+		}
+	}
+}
+
+func TestPRMergeIsOnByDefault(t *testing.T) {
+	if !Default().Allows(CapPRMerge) {
+		t.Error("pr_merge should be on in the defaults")
+	}
+	// A policy file written before pr_merge existed gets the default.
+	p, err := Parse("[capabilities]\npr_close = true\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Allows(CapPRMerge) {
+		t.Error("pr_merge should be on for a file that does not mention it")
+	}
+	p, err = Parse("[capabilities]\npr_merge = false\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Allows(CapPRMerge) {
+		t.Error("pr_merge = false should turn it off")
+	}
+}
+
+func TestMergeBaseProtected(t *testing.T) {
+	for _, src := range []string{"", "merge_protected_bases = []\n"} {
+		p, err := Parse(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, base := range []string{"main", "MAIN", "master", "Master", "production", "PRODUCTION", "prod", "Prod", "trunk", "Trunk"} {
+			prot, why := p.MergeBaseProtected(base, "trunk")
+			if !prot {
+				t.Errorf("policy %q: merging into %q should be refused", src, base)
+			}
+			if why == "" {
+				t.Errorf("policy %q: refusing %q gave no reason", src, base)
+			}
+		}
+		// Only exact names are protected, not variants.
+		for _, base := range []string{"prod/x", "production-eu", "main2", "fix/main", "develop", "staging", "release/1.0", "gh-pages"} {
+			if prot, why := p.MergeBaseProtected(base, "trunk"); prot {
+				t.Errorf("policy %q: merging into %q should be allowed (%s)", src, base, why)
+			}
+		}
+	}
+
+	p, err := Parse(`merge_protected_bases = ["staging", "release/*"]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, base := range []string{"staging", "STAGING", "release/1.0", "main", "prod"} {
+		if prot, _ := p.MergeBaseProtected(base, "trunk"); !prot {
+			t.Errorf("merging into %q should be refused", base)
+		}
+	}
+	if prot, why := p.MergeBaseProtected("develop", "trunk"); prot {
+		t.Errorf("develop should stay mergeable (%s)", why)
+	}
+
+	if prot, why := Default().MergeBaseProtected("feature/x", ""); !prot || !strings.Contains(why, "default branch is unknown") {
+		t.Errorf("an unknown default branch should refuse the merge, got %v %q", prot, why)
 	}
 }
