@@ -129,36 +129,41 @@ func TestPRMergeNeedsPRMergeAndRead(t *testing.T) {
 }
 
 func TestPRMergeMethodChoice(t *testing.T) {
-	// Rebase not allowed: the next preferred method is used.
-	f := newFakeGitHub(t)
-	clone, rp := mergeSetup(t, f, "stack/base")
-	rp.allowRebase = false
-	out, errOut, code := f.run(clone, nil, "pr", "merge", "1")
-	expectCode(t, 0, out, errOut, code, "pr merge without rebase allowed")
-	if rp.pulls[0].MergeMethod != "squash" || !strings.Contains(out, "(squash)") {
-		t.Errorf("want a squash merge, got %q (%s)", rp.pulls[0].MergeMethod, out)
-	}
+	t.Run("rebase not allowed", func(t *testing.T) {
+		// The next preferred method is used.
+		f := newFakeGitHub(t)
+		clone, rp := mergeSetup(t, f, "stack/base")
+		rp.allowRebase = false
+		out, errOut, code := f.run(clone, nil, "pr", "merge", "1")
+		expectCode(t, 0, out, errOut, code, "pr merge without rebase allowed")
+		if rp.pulls[0].MergeMethod != "squash" || !strings.Contains(out, "(squash)") {
+			t.Errorf("want a squash merge, got %q (%s)", rp.pulls[0].MergeMethod, out)
+		}
+	})
 
-	// An explicit method is used when the repository allows it.
-	f = newFakeGitHub(t)
-	clone, rp = mergeSetup(t, f, "stack/base")
-	out, errOut, code = f.run(clone, nil, "pr", "merge", "1", "--method", "merge")
-	expectCode(t, 0, out, errOut, code, "pr merge --method merge")
-	if rp.pulls[0].MergeMethod != "merge" {
-		t.Errorf("want a merge commit, got %q", rp.pulls[0].MergeMethod)
-	}
+	t.Run("explicit method", func(t *testing.T) {
+		f := newFakeGitHub(t)
+		clone, rp := mergeSetup(t, f, "stack/base")
+		out, errOut, code := f.run(clone, nil, "pr", "merge", "1", "--method", "merge")
+		expectCode(t, 0, out, errOut, code, "pr merge --method merge")
+		if rp.pulls[0].MergeMethod != "merge" {
+			t.Errorf("want a merge commit, got %q", rp.pulls[0].MergeMethod)
+		}
+	})
 
-	// An explicit method the repository disallows is refused, not swapped.
-	f = newFakeGitHub(t)
-	clone, rp = mergeSetup(t, f, "stack/base")
-	rp.allowMerge = false
-	baseBefore := f.refSHA("alice", "demo", "stack/base")
-	_, errOut, code = f.run(clone, nil, "pr", "merge", "1", "--method", "merge")
-	expectCode(t, exitError, "", errOut, code, "pr merge --method merge when disallowed")
-	if !strings.Contains(errOut, "does not allow merge merges") || !strings.Contains(errOut, "it allows: rebase, squash") {
-		t.Errorf("should say which methods are allowed: %s", errOut)
-	}
-	expectNotMerged(t, f, rp, baseBefore)
+	t.Run("explicit method not allowed", func(t *testing.T) {
+		// Refused, not swapped for another method.
+		f := newFakeGitHub(t)
+		clone, rp := mergeSetup(t, f, "stack/base")
+		rp.allowMerge = false
+		baseBefore := f.refSHA("alice", "demo", "stack/base")
+		_, errOut, code := f.run(clone, nil, "pr", "merge", "1", "--method", "merge")
+		expectCode(t, exitError, "", errOut, code, "pr merge --method merge when disallowed")
+		if !strings.Contains(errOut, "does not allow merge merges") || !strings.Contains(errOut, "it allows: rebase, squash") {
+			t.Errorf("should say which methods are allowed: %s", errOut)
+		}
+		expectNotMerged(t, f, rp, baseBefore)
+	})
 }
 
 func TestPRMergeWithoutMergeSettingsNamesThePermission(t *testing.T) {

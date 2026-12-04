@@ -145,7 +145,7 @@ func TestGlob(t *testing.T) {
 }
 
 func TestPRMergeIsOnByDefault(t *testing.T) {
-	if !Default().Allows(CapPRMerge) {
+	if !Default().Capabilities["pr_merge"] {
 		t.Error("pr_merge should be on in the defaults")
 	}
 	// A policy file written before pr_merge existed gets the default.
@@ -153,14 +153,14 @@ func TestPRMergeIsOnByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !p.Allows(CapPRMerge) {
+	if !p.Capabilities["pr_merge"] {
 		t.Error("pr_merge should be on for a file that does not mention it")
 	}
 	p, err = Parse("[capabilities]\npr_merge = false\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Allows(CapPRMerge) {
+	if p.Capabilities["pr_merge"] {
 		t.Error("pr_merge = false should turn it off")
 	}
 }
