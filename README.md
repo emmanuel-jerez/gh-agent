@@ -188,8 +188,8 @@ Paste this into your agent instructions (`CLAUDE.md`, `AGENTS.md`, …):
   `git push -u origin <branch>` and `gh-agent pr create`.
 - If `gh-agent policy` shows `pr_merge` on, you can merge pull requests into
   non-protected branches with `gh-agent pr merge`; merging into the default
-  branch, `main`, `master`, `production`, or `prod` is always refused and stays
-  with a human.
+  branch, `main`, `master`, `production`, `prod`, or a branch listed in the
+  policy's `protected_merge_branches` is always refused and stays with a human.
 - Never force-push, delete branches, or push to main; GitHub will refuse, and
   you shouldn't try to work around it.
 - If `gh-agent` exits with code 3 ("denied"), don't look for a workaround. Say what
@@ -318,6 +318,12 @@ Other settings: `repos` / `read_only_repos` (globs, `@me` = token owner),
 targets to block on top of the always-blocked floor), `repo_create.*`, and
 `pr.body_footer` (marks agent PRs when it uses your account). See `gh-agent
 policy example`.
+
+Settings a policy file leaves out take the built-in default, so a new default
+reaches existing files on upgrade. The default `protected_branches` is now
+`main`, `master`, `production`, and `prod`; earlier versions also blocked
+`develop`, `development`, `trunk`, `release/*`, `releases/*`, `staging`, and
+`gh-pages` as PR heads. Set `protected_branches` explicitly to keep that list.
 
 ### Suggested next capabilities, from safest up
 

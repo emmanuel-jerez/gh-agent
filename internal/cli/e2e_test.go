@@ -471,11 +471,14 @@ func TestPRMerge(t *testing.T) {
 		pushBranch(t, clone, b)
 	}
 
-	// Agents can open PRs from develop -> main, but cannot merge into main/master/production/prod.
+	// Even with pr_merge on, agents can open PRs from develop -> main but
+	// cannot merge into main/master/production/prod.
+	mergePol := testPolicy()
+	mergePol.Capabilities[string(policy.CapPRMerge)] = true
 	mustGit(t, clone, "switch", "-q", "develop")
 	out, errOut, code := f.run(clone, nil, "pr", "create", "--title", "Promote develop", "--base", "main")
 	expectCode(t, 0, out, errOut, code, "pr create develop -> main")
-	_, errOut, code = f.run(clone, nil, "pr", "merge", "1")
+	_, errOut, code = f.run(clone, mergePol, "pr", "merge", "1")
 	expectCode(t, exitDenied, "", errOut, code, "pr merge into main")
 	if rp.pulls[0].Merged || f.sawRequest("PUT /repos/alice/demo/pulls/1/merge") {
 		t.Fatal("merge into main should never reach GitHub")
@@ -488,9 +491,9 @@ func TestPRMerge(t *testing.T) {
 		out, errOut, code = f.run(clone, nil, "pr", "create", "--title", "To "+protectedBase, "--base", protectedBase)
 		expectCode(t, 0, out, errOut, code, "pr create -> "+protectedBase)
 		n := len(rp.pulls)
-		_, errOut, code = f.run(clone, nil, "pr", "merge")
+		_, errOut, code = f.run(clone, mergePol, "pr", "merge")
 		expectCode(t, exitDenied, "", errOut, code, "pr merge -> "+protectedBase)
-		if rp.pulls[n-1].Merged {
+		if rp.pulls[n-1].Merged || f.sawRequest("PUT /repos/alice/demo/pulls/"+strconv.Itoa(n)+"/merge") {
 			t.Fatalf("PR #%d targeting %s was merged", n, protectedBase)
 		}
 	}
@@ -508,8 +511,6 @@ func TestPRMerge(t *testing.T) {
 	}
 
 	// With pr_merge turned on, non-protected targets such as develop can be merged.
-	mergePol := testPolicy()
-	mergePol.Capabilities[string(policy.CapPRMerge)] = true
 
 	// Multiple merge method flags are a usage error.
 	_, errOut, code = f.run(clone, mergePol, "pr", "merge", "--squash", "--rebase")
