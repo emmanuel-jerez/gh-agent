@@ -16,7 +16,16 @@ import (
 
 type fakeLookup struct {
 	prs     map[int]bool
+	bases   map[int]string // pull request number -> base branch
 	created string
+}
+
+func (f fakeLookup) PullBase(_ context.Context, _, _ string, n int) (string, error) {
+	b, ok := f.bases[n]
+	if !ok {
+		return "", fmt.Errorf("no pull request #%d", n)
+	}
+	return b, nil
 }
 
 func (f fakeLookup) PullNodeID(_ context.Context, owner, repo string, n int) (string, error) {
@@ -104,7 +113,7 @@ func TestDeleteIsAlwaysDenied(t *testing.T) {
 func TestDangerousEndpointsAreNotOnTheAllowlist(t *testing.T) {
 	g, _ := newGuard(allCaps)
 	cases := []struct{ method, path, body string }{
-		{"PUT", "/repos/alice/x/pulls/1/merge", `{}`},
+		{"PUT", "/repos/alice/x/pulls/1/merge-async", `{"merge_method":"squash","bypass_rules":true}`},
 		{"POST", "/repos/alice/x/merges", `{"base":"main","head":"x"}`},
 		{"PUT", "/repos/alice/x/contents/README.md", `{"message":"m","content":"eA=="}`},
 		{"PATCH", "/repos/alice/x/git/refs/heads/main", `{"sha":"` + strings.Repeat("a", 40) + `","force":true}`},
@@ -310,4 +319,95 @@ func TestProtectionsNeedCapabilityOrNewRepo(t *testing.T) {
 	expectDenied(t, g, "PUT", "/repos/alice/existing/actions/permissions/workflow", `{"default_workflow_permissions":"read"}`)
 	g.Lookup = fakeLookup{created: "alice/fresh"}
 	expectAllowed(t, g, "POST", "/repos/alice/fresh/rulesets", rs)
+}
+
+const headSHA = "0123456789abcdef0123456789abcdef01234567"
+
+func mergeBody(method string) string {
+	return `{"merge_method":"` + method + `","sha":"` + headSHA + `"}`
+}
+
+func mergeGuard(mut func(*policy.Policy)) (*Guard, *okTransport) {
+	g, ot := newGuard(func(p *policy.Policy) {
+		allCaps(p)
+		if mut != nil {
+			mut(p)
+		}
+	})
+	g.Lookup = fakeLookup{prs: map[int]bool{}, bases: map[int]string{
+		1: "feature/base", 2: "trunk", 3: "Trunk", 4: "main", 5: "MASTER", 6: "production", 7: "Prod",
+		8: "staging", 9: "prod/eu", 10: "develop",
+	}}
+	return g, ot
+}
+
+func expectDeniedWith(t *testing.T, g *Guard, method, path, body, want string) {
+	t.Helper()
+	err := g.Check(req(method, api+path, body))
+	var d *DeniedError
+	if !errors.As(err, &d) {
+		t.Errorf("%s %s %s: allowed, want denied", method, path, body)
+		return
+	}
+	if !strings.Contains(d.Reason, want) {
+		t.Errorf("%s %s %s: denied with %q, want it to mention %q", method, path, body, d.Reason, want)
+	}
+}
+
+func TestMergeIntoUnprotectedBaseIsAllowed(t *testing.T) {
+	g, _ := mergeGuard(nil)
+	for _, n := range []string{"1", "9", "10"} {
+		for _, method := range []string{"rebase", "squash", "merge"} {
+			expectAllowed(t, g, "PUT", "/repos/alice/x/pulls/"+n+"/merge", mergeBody(method))
+		}
+	}
+}
+
+func TestMergeIntoProtectedBaseIsDenied(t *testing.T) {
+	g, ot := mergeGuard(func(p *policy.Policy) { p.MergeProtectedBases = []string{"staging"} })
+	cases := map[string]string{
+		"2": "the repository's default branch", // the default branch is "trunk"
+		"3": "the repository's default branch",
+		"4": "always protected",
+		"5": "always protected",
+		"6": "always protected",
+		"7": "always protected",
+		"8": `matches "staging"`,
+	}
+	for n, want := range cases {
+		r := req("PUT", api+"/repos/alice/x/pulls/"+n+"/merge", mergeBody("squash"))
+		if _, err := g.RoundTrip(r); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("merge of #%s: got %v, want a denial mentioning %q", n, err, want)
+		}
+	}
+	if len(ot.sent) != 0 {
+		t.Errorf("requests leaked to the network: %v", ot.sent)
+	}
+}
+
+func TestMergeRequestShape(t *testing.T) {
+	g, _ := mergeGuard(nil)
+	path := "/repos/alice/x/pulls/1/merge"
+	for body, want := range map[string]string{
+		``: "not a JSON object",
+		`{"merge_method":"squash","sha":"` + headSHA + `","commit_title":"x"}`:   `"commit_title" is not allowed`,
+		`{"merge_method":"squash","sha":"` + headSHA + `","commit_message":"x"}`: `"commit_message" is not allowed`,
+		`{"merge_method":"squash","sha":"` + headSHA + `","bypass_rules":true}`:  `"bypass_rules" is not allowed`,
+		`{"merge_method":"squash"}`:                                          "head commit",
+		`{"merge_method":"squash","sha":"abc"}`:                              "head commit",
+		`{"merge_method":"squash","sha":"` + strings.ToUpper(headSHA) + `"}`: "head commit",
+		`{"sha":"` + headSHA + `"}`:                                          "merge_method must be one of",
+		`{"merge_method":"fast-forward","sha":"` + headSHA + `"}`:            "merge_method must be one of",
+	} {
+		expectDeniedWith(t, g, "PUT", path, body, want)
+	}
+}
+
+func TestMergeNeedsCapabilityWritableRepoAndKnownPR(t *testing.T) {
+	g, _ := mergeGuard(func(p *policy.Policy) { p.Capabilities["pr_merge"] = false })
+	expectDeniedWith(t, g, "PUT", "/repos/alice/x/pulls/1/merge", mergeBody("squash"), "pr_merge is turned off")
+
+	g, _ = mergeGuard(nil)
+	expectDeniedWith(t, g, "PUT", "/repos/golang/go/pulls/1/merge", mergeBody("squash"), "not in the policy's writable repos")
+	expectDeniedWith(t, g, "PUT", "/repos/alice/x/pulls/99/merge", mergeBody("squash"), "could not look up pull request #99")
 }

@@ -22,10 +22,17 @@ read_only_repos = []
 # Branches that can never be used as a pull request's head branch.
 # Each repository's real default branch is always protected as well.
 # Matching ignores case, and "*" also matches "/".
+# This list only limits PR heads; it does not limit merging (see below).
 protected_branches = [
   "main", "master", "develop", "development", "trunk",
   "release/*", "releases/*", "production", "prod", "staging", "gh-pages",
 ]
+
+# Extra base branches pull requests can never be merged into (pr_merge).
+# A merge into the repository's default branch, main, master, production, or
+# prod is always refused, and this list can't change that; it can only add
+# more, e.g. ["staging", "release/*", "gh-pages"]. Same matching as above.
+merge_protected_bases = []
 
 # Where new repositories may be created ("@me" or organization names).
 repo_create_owners = ["@me"]
@@ -41,6 +48,7 @@ pr_comment          = true   # comment on pull requests
 # modify
 pr_edit             = true   # edit PR title/body/base, draft/ready, add labels/reviewers/assignees
 pr_reopen           = true   # reopen closed pull requests
+pr_merge            = true   # merge PRs into bases that aren't protected (see merge_protected_bases)
 repo_protect        = false  # add gh-agent's rulesets to existing repositories
 # reversible
 pr_close            = false  # close pull requests (they can be reopened)

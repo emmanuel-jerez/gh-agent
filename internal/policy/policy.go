@@ -30,6 +30,7 @@ const (
 	CapPRComment         Capability = "pr_comment"
 	CapPRReopen          Capability = "pr_reopen"
 	CapPRClose           Capability = "pr_close"
+	CapPRMerge           Capability = "pr_merge"
 )
 
 // Risk groups capabilities by how much damage misuse could cause.
@@ -60,6 +61,7 @@ var Catalog = []CapInfo{
 	{CapPREdit, RiskModify, true, "Edit PR title/body/base, toggle draft, add labels, reviewers, assignees"},
 	{CapPRComment, RiskCreate, true, "Comment on pull requests"},
 	{CapPRReopen, RiskModify, true, "Reopen closed pull requests"},
+	{CapPRMerge, RiskModify, true, "Merge pull requests whose base is not a protected merge base (also needs read)"},
 	{CapPRClose, RiskReversible, false, "Close pull requests (they can be reopened)"},
 }
 
@@ -67,7 +69,7 @@ var Catalog = []CapInfo{
 var NeverAllowed = []string{
 	"Anything git itself can do: clone, fetch, push, create or delete branches and tags (use git; GitHub rulesets guard those)",
 	"Delete a repository, comment, or label",
-	"Merge pull requests",
+	"Merge a pull request into the default branch or " + strings.Join(AlwaysProtectedBases, ", ") + ", or through the merge-async, merge-queue, or auto-merge APIs",
 	"Change repository visibility, name, owner, or settings (other than adding protections)",
 	"Remove or weaken rulesets and branch protection",
 	"Edit or delete comments and reviews",
@@ -84,6 +86,10 @@ type Policy struct {
 	// ProtectedBranches can never be used as a pull request's head branch.
 	// Each repository's real default branch is always protected as well.
 	ProtectedBranches []string `toml:"protected_branches"`
+	// MergeProtectedBases are extra base branches (globs) pull requests can never
+	// be merged into. They add to AlwaysProtectedBases and the repository's
+	// default branch; they cannot remove either.
+	MergeProtectedBases []string `toml:"merge_protected_bases"`
 	// RepoCreateOwners are the accounts/orgs new repositories may be created under.
 	RepoCreateOwners []string `toml:"repo_create_owners"`
 
@@ -129,11 +135,12 @@ func Default() *Policy {
 		caps[string(c.Name)] = c.Default
 	}
 	return &Policy{
-		Repos:             []string{"@me/*"},
-		ReadOnlyRepos:     []string{},
-		ProtectedBranches: []string{"main", "master", "develop", "development", "trunk", "release/*", "releases/*", "production", "prod", "staging", "gh-pages"},
-		RepoCreateOwners:  []string{"@me"},
-		Capabilities:      caps,
+		Repos:               []string{"@me/*"},
+		ReadOnlyRepos:       []string{},
+		ProtectedBranches:   []string{"main", "master", "develop", "development", "trunk", "release/*", "releases/*", "production", "prod", "staging", "gh-pages"},
+		MergeProtectedBases: []string{},
+		RepoCreateOwners:    []string{"@me"},
+		Capabilities:        caps,
 		RepoCreate: RepoCreate{
 			Protect:               true,
 			ProtectAllBranches:    true,
@@ -320,6 +327,37 @@ func (p *Policy) BranchProtected(branch, defaultBranch string) (bool, string) {
 	for _, pat := range p.ProtectedBranches {
 		if Glob(pat, branch) {
 			return true, fmt.Sprintf("a protected branch (matches %q)", pat)
+		}
+	}
+	return false, ""
+}
+
+// AlwaysProtectedBases are branch names no pull request can be merged into,
+// whatever the policy says. Matching is exact and ignores case. The
+// repository's default branch is always protected as well.
+var AlwaysProtectedBases = []string{"main", "master", "production", "prod"}
+
+// MergeMethods are the ways gh-agent can merge a pull request, in the order
+// it prefers them when the agent does not choose one.
+var MergeMethods = []string{"rebase", "squash", "merge"}
+
+// MergeBaseProtected reports whether a pull request may not be merged into
+// base, and why. An unknown default branch counts as protected.
+func (p *Policy) MergeBaseProtected(base, defaultBranch string) (bool, string) {
+	if defaultBranch == "" {
+		return true, "unknown because the repository's default branch is unknown"
+	}
+	if strings.EqualFold(base, defaultBranch) {
+		return true, "the repository's default branch"
+	}
+	for _, name := range AlwaysProtectedBases {
+		if strings.EqualFold(base, name) {
+			return true, fmt.Sprintf("always protected (%s)", strings.Join(AlwaysProtectedBases, ", "))
+		}
+	}
+	for _, pat := range p.MergeProtectedBases {
+		if Glob(pat, base) {
+			return true, fmt.Sprintf("a protected merge base (matches %q in merge_protected_bases)", pat)
 		}
 	}
 	return false, ""

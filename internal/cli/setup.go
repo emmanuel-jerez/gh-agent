@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -36,9 +37,13 @@ type policyView struct {
 	Repos             []string  `json:"repos"`
 	ReadOnlyRepos     []string  `json:"read_only_repos"`
 	ProtectedBranches []string  `json:"protected_branches"`
-	RepoCreateOwners  []string  `json:"repo_create_owners"`
-	RepoCreate        any       `json:"repo_create"`
-	NeverAllowed      []string  `json:"never_allowed"`
+	// AlwaysProtectedBases and MergeProtectedBases can never be merged into,
+	// nor can each repository's default branch.
+	AlwaysProtectedBases []string `json:"always_protected_bases"`
+	MergeProtectedBases  []string `json:"merge_protected_bases"`
+	RepoCreateOwners     []string `json:"repo_create_owners"`
+	RepoCreate           any      `json:"repo_create"`
+	NeverAllowed         []string `json:"never_allowed"`
 }
 
 func newPolicyCmd(a *app) *cobra.Command {
@@ -54,6 +59,7 @@ func newPolicyCmd(a *app) *cobra.Command {
 			v := policyView{
 				Source: p.Source, SystemManaged: p.SystemManaged, Repos: p.Repos, ReadOnlyRepos: p.ReadOnlyRepos,
 				ProtectedBranches: p.ProtectedBranches, RepoCreateOwners: p.RepoCreateOwners,
+				AlwaysProtectedBases: policy.AlwaysProtectedBases, MergeProtectedBases: p.MergeProtectedBases,
 				RepoCreate: p.RepoCreate, NeverAllowed: policy.NeverAllowed,
 			}
 			for _, c := range policy.Catalog {
@@ -79,6 +85,7 @@ func newPolicyCmd(a *app) *cobra.Command {
 				fmt.Fprintf(w, "\nWritable repos:      %s\n", strings.Join(p.Repos, ", "))
 				fmt.Fprintf(w, "Read-only repos:     %s\n", ro)
 				fmt.Fprintf(w, "Never a PR head:     each repo's default branch, %s\n", strings.Join(p.ProtectedBranches, ", "))
+				fmt.Fprintf(w, "Never a merge base:  each repo's default branch, %s\n", strings.Join(append(slices.Clone(policy.AlwaysProtectedBases), p.MergeProtectedBases...), ", "))
 				fmt.Fprintf(w, "New repos under:     %s\n", strings.Join(p.RepoCreateOwners, ", "))
 				rc := p.RepoCreate
 				if rc.Protect {

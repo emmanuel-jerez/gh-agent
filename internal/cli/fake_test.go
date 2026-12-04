@@ -32,6 +32,13 @@ type fakeGitHub struct {
 	requests []string
 	// fineGrained makes check-runs answer 403, as GitHub does for fine-grained tokens.
 	fineGrained bool
+	// defaultBranch is the default branch of repositories created from now on ("main" if empty).
+	defaultBranch string
+	// pushBeforeMerge adds a commit to a pull request's head just before a
+	// merge is checked, as if someone pushed after gh-agent read the PR.
+	pushBeforeMerge bool
+	// mergeRefusal, when set, makes every merge answer 405 with this message.
+	mergeRefusal string
 }
 
 type fakeRepo struct {
@@ -42,6 +49,11 @@ type fakeRepo struct {
 	rulesets       []string
 	pulls          []*fakePull
 	comments       []string
+	defaultBranch  string
+	// Merge methods the repository allows; hideMergeSettings leaves them
+	// out, as GitHub does for tokens without Contents: write.
+	allowRebase, allowSquash, allowMerge bool
+	hideMergeSettings                    bool
 }
 
 type fakePull struct {
@@ -53,6 +65,9 @@ type fakePull struct {
 	State  string
 	Draft  bool
 	Labels []string
+	Merged bool
+	// MergeMethod is the method the pull request was merged with.
+	MergeMethod string
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -194,10 +209,14 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeGitHub) repoJSON(rp *fakeRepo) map[string]any {
-	return map[string]any{
+	m := map[string]any{
 		"name": rp.name, "full_name": rp.owner + "/" + rp.name, "owner": map[string]string{"login": rp.owner},
-		"private": rp.private, "default_branch": "main", "html_url": "https://github.example/" + rp.owner + "/" + rp.name,
+		"private": rp.private, "default_branch": rp.defaultBranch, "html_url": "https://github.example/" + rp.owner + "/" + rp.name,
 	}
+	if !rp.hideMergeSettings {
+		m["allow_rebase_merge"], m["allow_squash_merge"], m["allow_merge_commit"] = rp.allowRebase, rp.allowSquash, rp.allowMerge
+	}
+	return m
 }
 
 func (f *fakeGitHub) createRepo(w http.ResponseWriter, body []byte) {
@@ -212,18 +231,22 @@ func (f *fakeGitHub) createRepo(w http.ResponseWriter, body []byte) {
 		writeJSON(w, 422, map[string]string{"message": "name already exists on this account"})
 		return
 	}
+	def := f.defaultBranch
+	if def == "" {
+		def = "main"
+	}
 	path := f.bare(f.login, req.Name)
 	os.MkdirAll(filepath.Dir(path), 0o755)
-	if _, err := gitCmd(f.root, "init", "--bare", "-b", "main", path); err != nil {
+	if _, err := gitCmd(f.root, "init", "--bare", "-b", def, path); err != nil {
 		f.t.Error(err)
 	}
 	if req.AutoInit {
 		blob := pipeGit(f.t, path, "# "+req.Name+"\n", "hash-object", "-w", "--stdin")
 		tree := pipeGit(f.t, path, "100644 blob "+blob+"\tREADME.md\n", "mktree")
 		commit := pipeGit(f.t, path, "", "commit-tree", tree, "-m", "Initial commit")
-		mustGit(f.t, path, "update-ref", "refs/heads/main", commit)
+		mustGit(f.t, path, "update-ref", "refs/heads/"+def, commit)
 	}
-	rp := &fakeRepo{owner: f.login, name: req.Name, private: req.Private}
+	rp := &fakeRepo{owner: f.login, name: req.Name, private: req.Private, defaultBranch: def, allowRebase: true, allowSquash: true, allowMerge: true}
 	f.repos[key] = rp
 	writeJSON(w, 201, f.repoJSON(rp))
 }
@@ -242,6 +265,7 @@ func pipeGit(t *testing.T, dir, stdin string, args ...string) string {
 
 var (
 	pullNumRe  = regexp.MustCompile(`^/pulls/(\d+)$`)
+	pullMrgRe  = regexp.MustCompile(`^/pulls/(\d+)/merge$`)
 	pullSubRe  = regexp.MustCompile(`^/pulls/(\d+)/(requested_reviewers|reviews|comments)$`)
 	issueSubRe = regexp.MustCompile(`^/issues/(\d+)/(comments|labels)$`)
 	commitRe   = regexp.MustCompile(`^/commits/([0-9a-f]+)/(check-runs|status)$`)
@@ -254,7 +278,7 @@ func (f *fakeGitHub) pullJSON(rp *fakeRepo, p *fakePull) map[string]any {
 	}
 	return map[string]any{
 		"number": p.Number, "node_id": fmt.Sprintf("PR_kw%d", p.Number), "title": p.Title, "body": p.Body,
-		"state": p.State, "draft": p.Draft, "html_url": fmt.Sprintf("https://github.example/%s/%s/pull/%d", rp.owner, rp.name, p.Number),
+		"state": p.State, "draft": p.Draft, "merged": p.Merged, "html_url": fmt.Sprintf("https://github.example/%s/%s/pull/%d", rp.owner, rp.name, p.Number),
 		"head": map[string]string{"ref": p.Head, "sha": f.refSHA(rp.owner, rp.name, p.Head)}, "base": map[string]string{"ref": p.Base},
 		"user": map[string]string{"login": f.login}, "labels": labels,
 	}
@@ -355,6 +379,13 @@ func (f *fakeGitHub) repoRoute(w http.ResponseWriter, r *http.Request, rp *fakeR
 			}
 		}
 		writeJSON(w, 200, f.pullJSON(rp, p))
+	case pullMrgRe.MatchString(rest) && method == "PUT":
+		p := f.findPull(rp, pullMrgRe.FindStringSubmatch(rest)[1])
+		if p == nil {
+			notFound(w)
+			return
+		}
+		f.merge(w, rp, p, body)
 	case pullSubRe.MatchString(rest):
 		writeJSON(w, map[string]int{"GET": 200, "POST": 201}[method], []any{})
 	case issueSubRe.MatchString(rest):
@@ -390,6 +421,49 @@ func (f *fakeGitHub) repoRoute(w http.ResponseWriter, r *http.Request, rp *fakeR
 		f.t.Errorf("fake GitHub: unexpected %s /repos/%s/%s%s", method, rp.owner, rp.name, rest)
 		notFound(w)
 	}
+}
+
+// merge answers PUT /pulls/{n}/merge the way GitHub does, and really moves
+// the base branch in the bare repository. Every method lands as one new
+// commit on the base with the merged tree, which is all the tests look at.
+func (f *fakeGitHub) merge(w http.ResponseWriter, rp *fakeRepo, p *fakePull, body []byte) {
+	var req struct {
+		MergeMethod string `json:"merge_method"`
+		SHA         string `json:"sha"`
+	}
+	json.Unmarshal(body, &req)
+	bare := f.bare(rp.owner, rp.name)
+	if f.pushBeforeMerge {
+		head := f.refSHA(rp.owner, rp.name, p.Head)
+		tree := mustGit(f.t, bare, "rev-parse", head+"^{tree}")
+		next := pipeGit(f.t, bare, "", "commit-tree", tree, "-p", head, "-m", "Pushed after the check")
+		mustGit(f.t, bare, "update-ref", "refs/heads/"+p.Head, next)
+	}
+	head, base := f.refSHA(rp.owner, rp.name, p.Head), f.refSHA(rp.owner, rp.name, p.Base)
+	switch {
+	case p.State != "open" || p.Draft:
+		writeJSON(w, 405, map[string]string{"message": "Pull Request is not mergeable"})
+		return
+	case f.mergeRefusal != "":
+		writeJSON(w, 405, map[string]string{"message": f.mergeRefusal})
+		return
+	case req.SHA != "" && req.SHA != head:
+		writeJSON(w, 409, map[string]string{"message": "Head branch was modified. Review and try the merge again."})
+		return
+	}
+	tree, err := gitCmd(bare, "merge-tree", "--write-tree", base, head)
+	if err != nil {
+		writeJSON(w, 405, map[string]string{"message": "Pull Request has merge conflicts"})
+		return
+	}
+	args := []string{"commit-tree", strings.Fields(tree)[0], "-p", base}
+	if req.MergeMethod == "merge" {
+		args = append(args, "-p", head)
+	}
+	merged := pipeGit(f.t, bare, "", append(args, "-m", "Merge #"+strconv.Itoa(p.Number))...)
+	mustGit(f.t, bare, "update-ref", "refs/heads/"+p.Base, merged)
+	p.State, p.Merged, p.MergeMethod = "closed", true, req.MergeMethod
+	writeJSON(w, 200, map[string]any{"sha": merged, "merged": true, "message": "Pull Request successfully merged"})
 }
 
 func (f *fakeGitHub) graphql(w http.ResponseWriter, body []byte) {

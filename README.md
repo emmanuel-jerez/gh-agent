@@ -12,7 +12,8 @@ repositories it creates, which GitHub enforces no matter which tool pushes.
 | gh-agent can | gh-agent can't (by design: there is no code for it) |
 |---|---|
 | Create repos (off by default; needs Administration: write), with guardrail rulesets | Anything git does: clone, fetch, push, branches, tags |
-| Open PRs; edit title/body/base, draft/ready; add labels, reviewers, assignees; comment | Merge PRs |
+| Open PRs; edit title/body/base, draft/ready; add labels, reviewers, assignees; comment | Merge into the default branch or another protected base (see "Merging pull requests") |
+| Merge PRs into bases that aren't protected, such as a stacked or integration branch | |
 | Read repos, PRs, diffs, reviews, CI checks, issues | Delete anything: repos, comments, labels |
 | Close/reopen PRs (close is off by default) | Change visibility, settings, collaborators, secrets, webhooks |
 | | Make arbitrary API calls (there is no `gh-agent api`) |
@@ -106,8 +107,9 @@ Create a fine-grained personal access token at
   repos you create later are covered without editing the token.
 - **Repository permissions:**
   - Metadata: read (always required)
-  - Contents: **read and write**, so git can push. With read only, clone,
-    fetch, and pull still work and every push is refused.
+  - Contents: **read and write**, so git can push and `gh-agent pr merge` can
+    merge. With read only, clone, fetch, and pull still work, and every push
+    and merge is refused.
   - **Workflows: no access.** GitHub then rejects any push that changes
     `.github/workflows/`, so a pushed workflow can't run with the repo's secrets.
   - Pull requests: **read and write**
@@ -123,8 +125,9 @@ Create a fine-grained personal access token at
     gh-agent never does that, but a leaked token could.
   - Everything else: no access.
 
-Know what one token means. gh-agent's commands still cannot merge, commit, or
-delete, because there is no code for it. The token itself can do whatever its
+Know what one token means. gh-agent's commands still cannot commit or delete,
+because there is no code for it, and they merge only into bases that aren't
+protected. The token itself can do whatever its
 permissions allow: with Contents and Pull requests both writable, someone who
 holds the raw token can merge a pull request or commit through the API. What
 limits that is on GitHub's side: the rulesets, and a separate agent account
@@ -188,16 +191,52 @@ Paste this into your agent instructions (`CLAUDE.md`, `AGENTS.md`, …):
   you shouldn't try to work around it.
 - If `gh-agent` exits with code 3 ("denied"), don't look for a workaround. Say what
   you needed and ask the human.
+- `gh-agent pr merge` merges a PR into a base that isn't protected (a stacked
+  or integration branch). Merging into main or another protected base is a
+  human's job: leave that PR open. gh-agent doesn't wait for CI; check
+  `gh-agent pr checks` first when it matters.
 - If a push is rejected because GitHub has newer commits: `git pull --no-rebase`,
   then push again. Don't rebase commits you've already pushed.
 ```
 
+### Merging pull requests
+
+`gh-agent pr merge [NUMBER]` merges a pull request into its base branch, unless
+that base is protected. Protected merge bases are:
+
+- each repository's default branch;
+- `main`, `master`, `production`, and `prod`, always (exact names, any case;
+  `prod/eu` or `production-eu` are not protected);
+- any `merge_protected_bases` pattern in the policy. That list can only add
+  bases, never remove the ones above. `protected_branches` doesn't affect
+  merging: it only limits PR heads, so add e.g. `staging` or `gh-pages` to
+  `merge_protected_bases` if merging there would deploy something.
+
+`pr_merge` is on by default. A policy file is read on top of the built-in
+defaults, so existing policy files (including `/etc/gh-agent/policy.toml`)
+get it on upgrade unless they set `pr_merge = false`.
+
+Without `--method`, gh-agent uses the first of rebase, squash, and merge that
+the repository allows. It never retries with another method after GitHub
+refuses one; GitHub's reason is shown with a hint (for example, "This branch
+can't be rebased": try `--method squash`). The merge names the head commit
+gh-agent checked, so a commit pushed after that check makes GitHub refuse the
+merge (409) instead of merging unchecked commits. gh-agent doesn't check CI or
+approvals; GitHub enforces whatever the base branch's rulesets require.
+
+gh-agent only calls GitHub's synchronous merge endpoint. The `merge-async`
+endpoint (which accepts `bypass_rules`), merge queues, and auto-merge stay off
+the allowlist.
+
 ## Keeping agents off `main`
 
-1. **gh-agent has no path to main.** It has no merge command, no Contents API (which
-   can commit straight to a branch), no ref-update API, and no GraphQL beyond
-   two exact-match documents for draft/ready. It also refuses to open a PR
-   *from* the default branch or a `protected_branches` pattern.
+1. **gh-agent checks every path to main.** `gh-agent pr merge` refuses
+   protected merge bases (see "Merging pull requests"); the command checks the
+   PR's base, then the guard reads it again from GitHub before sending the
+   merge. gh-agent has no Contents API (which can commit straight to a
+   branch), no ref-update API, and no GraphQL beyond two exact-match
+   documents for draft/ready. It also refuses to open a PR *from* the default
+   branch or a `protected_branches` pattern.
 2. **GitHub enforces it for git.** `gh-agent repo create` and `gh-agent repo protect` add two rulesets:
    - `gh-agent: protect default branch`: changes must come through a PR, and the
      branch can't be deleted or force-pushed.
@@ -220,6 +259,12 @@ Paste this into your agent instructions (`CLAUDE.md`, `AGENTS.md`, …):
 
 Limits to know:
 
+- **The merge check is a check, not a lock.** GitHub's merge API can pin the
+  head commit but not the base. If a PR's base is changed to `main` between
+  the guard reading it and GitHub merging, the merge lands on `main`. On your
+  own account with 0 required approvals nothing on GitHub's side stops that;
+  a separate agent account with `required_approvals = 1` (point 3) does.
+
 - **Without rulesets, git is unrestricted.** Private repos on a free plan can't
   have rulesets (GitHub requires e.g. Pro), and repos gh-agent didn't create don't
   have them unless someone adds them. There, git can push to main, force-push,
@@ -238,7 +283,7 @@ Limits to know:
 
 | Layer | Stops | Doesn't stop |
 |---|---|---|
-| gh-agent's commands, policy, and guard | Accidental or over-eager API actions (merging, deleting, settings) through gh-agent | An agent that uses some other credential |
+| gh-agent's commands, policy, and guard | Accidental or over-eager API actions (merging into protected bases, deleting, settings) through gh-agent | An agent that uses some other credential |
 | GitHub rulesets | Force-push, branch deletion, direct pushes to `main`, from any tool | Someone with admin on the repo editing the rulesets (your own account is admin) |
 | Narrow token | Workflow pushes (the token lacks Workflows); anything outside its repositories and permissions | Merging or committing through the raw API when Contents and Pull requests are both writable |
 | Separate agent account (Write role) | Merging without you, changing rulesets or settings | — enforced by GitHub |
@@ -290,14 +335,15 @@ keys are errors, so a typo can't silently change access.
 |---|---|---|
 | `read` | on | read-only |
 | `pr_create`, `pr_comment` | on | create |
-| `pr_edit`, `pr_reopen` | on | modify |
+| `pr_edit`, `pr_reopen`, `pr_merge` | on | modify |
 | `repo_create_private` | off | create (token needs Administration: write) |
 | `repo_create_public` | off | create (anything pushed becomes world-readable) |
 | `repo_protect` | off | modify |
 | `pr_close` | off | reversible |
 
 Other settings: `repos` / `read_only_repos` (globs, `@me` = token owner),
-`protected_branches` (never a PR head), `repo_create.*`, and `pr.body_footer`
+`protected_branches` (never a PR head), `merge_protected_bases` (never a merge
+base, on top of the built-in ones), `repo_create.*`, and `pr.body_footer`
 (marks agent PRs when it uses your account). See `gh-agent policy example`.
 
 ### Suggested next capabilities, from safest up
@@ -317,7 +363,8 @@ edit issues.
 **Higher trust, gated:**
 - **Auto-merge** (`enablePullRequestAutoMerge`): with a separate agent account
   and `required_approvals = 1`, this only *queues* a merge that GitHub runs
-  after *you* approve and CI passes. It's the safe way to let agents "merge".
+  after *you* approve and CI passes. It's the safe way to let agents "merge"
+  into protected bases.
 - A tag ruleset on new repos, so tags get the same protection as branches.
 - Draft releases, or dispatching specific allowlisted workflows.
 

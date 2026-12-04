@@ -15,6 +15,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -39,6 +41,9 @@ type Lookup interface {
 	IsPullRequest(ctx context.Context, owner, repo string, number int) (bool, error)
 	// PullNodeID returns the GraphQL ID of pull request #number.
 	PullNodeID(ctx context.Context, owner, repo string, number int) (string, error)
+	// PullBase returns the base branch of pull request #number, read fresh
+	// (never cached), since a pull request's base can be changed.
+	PullBase(ctx context.Context, owner, repo string, number int) (string, error)
 	// CreatedThisRun reports whether this process created owner/repo.
 	CreatedThisRun(owner, repo string) bool
 }
@@ -135,6 +140,8 @@ var routes = []*route{
 	// Pull requests.
 	{method: "POST", path: "/repos/{owner}/{repo}/pulls", caps: []policy.Capability{policy.CapPRCreate}, write: true, check: checkCreatePull},
 	{method: "PATCH", path: "/repos/{owner}/{repo}/pulls/{n}", caps: prUpdate, write: true, check: checkUpdatePull},
+	// Only the synchronous merge endpoint: merge-async accepts bypass_rules.
+	{method: "PUT", path: "/repos/{owner}/{repo}/pulls/{n}/merge", caps: []policy.Capability{policy.CapPRMerge}, write: true, check: checkMergePull},
 	{method: "POST", path: "/repos/{owner}/{repo}/pulls/{n}/requested_reviewers", caps: []policy.Capability{policy.CapPREdit}, write: true, check: keysOnly("reviewers", "team_reviewers")},
 	{method: "POST", path: "/repos/{owner}/{repo}/issues/{n}/comments", caps: []policy.Capability{policy.CapPRComment}, write: true, check: onPR(keysOnly("body"))},
 	{method: "POST", path: "/repos/{owner}/{repo}/issues/{n}/labels", caps: []policy.Capability{policy.CapPREdit}, write: true, check: onPR(keysOnly("labels"))},
@@ -562,6 +569,40 @@ func checkUpdatePull(g *Guard, r *http.Request, p params, body []byte) error {
 		default:
 			return Deny(fmt.Sprintf("unknown pull request state %q", state), "")
 		}
+	}
+	return nil
+}
+
+var shaRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// checkMergePull refuses a merge unless it names a method and the head commit
+// it expects, and the pull request's current base is not a protected merge
+// base. Whether the head still matches is left to GitHub, which answers 409.
+func checkMergePull(g *Guard, r *http.Request, p params, body []byte) error {
+	m, err := object(body)
+	if err != nil {
+		return err
+	}
+	if err := onlyKeys(m, "merge_method", "sha"); err != nil {
+		return err
+	}
+	method, _ := str(m, "merge_method")
+	if !slices.Contains(policy.MergeMethods, method) {
+		return Deny(fmt.Sprintf("merge_method must be one of %s, got %q", strings.Join(policy.MergeMethods, ", "), method), "merge with gh-agent pr merge [--method ...]")
+	}
+	if sha, _ := str(m, "sha"); !shaRe.MatchString(sha) {
+		return Deny("a merge must name the head commit it expects (sha, 40 lowercase hex characters)", "merge with gh-agent pr merge, which sends the head it checked")
+	}
+	base, err := g.Lookup.PullBase(r.Context(), p.owner, p.repo, p.n)
+	if err != nil {
+		return Deny(fmt.Sprintf("could not look up pull request #%d's base branch: %v", p.n, err), "check the number with gh-agent pr view, then retry; if it keeps failing, run gh-agent auth status")
+	}
+	def, err := g.Lookup.DefaultBranch(r.Context(), p.owner, p.repo)
+	if err != nil {
+		return Deny(fmt.Sprintf("could not look up the default branch: %v", err), "retry; if it keeps failing, run gh-agent auth status")
+	}
+	if prot, why := g.Policy.MergeBaseProtected(base, def); prot {
+		return Deny(fmt.Sprintf("pull request #%d cannot be merged into %q: it is %s", p.n, base, why), "a human merges into protected branches; leave the pull request open for them")
 	}
 	return nil
 }
