@@ -374,8 +374,7 @@ webhook management, gists (an easy exfiltration path), transfers.
 ## Development
 
 ```sh
-go test ./...   # unit tests + an end-to-end suite against a fake GitHub API,
-                # with plain git pushing to real local repositories
+make check      # go vet, tests, and agent-records check when installed
 ./install.sh    # build and install (PREFIX=... to change where)
 ```
 

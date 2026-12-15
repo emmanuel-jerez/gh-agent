@@ -45,3 +45,4 @@ Generated from the records by `agent-records index`; do not edit it by hand.
 | # | Decision | Status |
 |---|---|---|
 | [0001](0001-agents-merge-pull-requests-into-bases-that-are-not-protected.md) | Agents merge pull requests into bases that are not protected | Active |
+| [0002](0002-apply-the-shared-constitution-to-gh-agent.md) | Apply the shared constitution to gh-agent | Active |
