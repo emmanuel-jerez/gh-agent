@@ -38,7 +38,8 @@ type fakeGitHub struct {
 	// merge is checked, as if someone pushed after gh-agent read the PR.
 	pushBeforeMerge bool
 	// mergeRefusal, when set, makes every merge answer 405 with this message.
-	mergeRefusal string
+	mergeRefusal    string
+	tradeRestricted bool
 }
 
 type fakeRepo struct {
@@ -57,6 +58,7 @@ type fakeRepo struct {
 }
 
 type fakePull struct {
+	Stack  map[string]any
 	Number int
 	Title  string
 	Body   string
@@ -175,6 +177,9 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete {
 		f.t.Errorf("fake GitHub received a DELETE: %s", r.URL.Path)
 	}
+	if got := r.Header.Get("X-GitHub-Api-Version"); r.URL.Path != "/graphql" && got != "2026-03-10" {
+		f.t.Errorf("%s used GitHub API %q, want 2026-03-10", r.URL.Path, got)
+	}
 	if r.Header.Get("Authorization") != "Bearer test-token" {
 		writeJSON(w, 401, map[string]string{"message": "Bad credentials"})
 		return
@@ -220,6 +225,10 @@ func (f *fakeGitHub) repoJSON(rp *fakeRepo) map[string]any {
 }
 
 func (f *fakeGitHub) createRepo(w http.ResponseWriter, body []byte) {
+	if f.tradeRestricted {
+		writeJSON(w, 451, map[string]string{"message": "Repository creation blocked by trade controls"})
+		return
+	}
 	var req struct {
 		Name     string `json:"name"`
 		Private  bool   `json:"private"`
@@ -277,6 +286,7 @@ func (f *fakeGitHub) pullJSON(rp *fakeRepo, p *fakePull) map[string]any {
 		labels = append(labels, map[string]string{"name": l})
 	}
 	return map[string]any{
+		"stack":  p.Stack,
 		"number": p.Number, "node_id": fmt.Sprintf("PR_kw%d", p.Number), "title": p.Title, "body": p.Body,
 		"state": p.State, "draft": p.Draft, "merged": p.Merged, "html_url": fmt.Sprintf("https://github.example/%s/%s/pull/%d", rp.owner, rp.name, p.Number),
 		"head": map[string]string{"ref": p.Head, "sha": f.refSHA(rp.owner, rp.name, p.Head)}, "base": map[string]string{"ref": p.Base},
@@ -314,10 +324,19 @@ func (f *fakeGitHub) repoRoute(w http.ResponseWriter, r *http.Request, rp *fakeR
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": sha, "type": "commit"}})
-	case rest == "/issues" && method == "GET":
+	case (rest == "/issues" || rest == "/issues/90") && method == "GET":
+		issue := map[string]any{
+			"number": 90, "title": "A real issue", "state": "open",
+			"issue_dependencies_summary": map[string]int{"blocked_by": 2, "blocking": 3, "total_blocked_by": 5, "total_blocking": 6},
+			"sub_issues_summary":         map[string]int{"completed": 4, "total": 7, "percent_completed": 57},
+		}
+		if rest == "/issues/90" {
+			writeJSON(w, 200, issue)
+			return
+		}
 		// The issues API also returns pull requests; gh-agent must filter them out.
 		writeJSON(w, 200, []map[string]any{
-			{"number": 90, "title": "A real issue", "state": "open"},
+			issue,
 			{"number": 91, "title": "A PR", "state": "open", "pull_request": map[string]string{"url": "x"}},
 		})
 	case rest == "/rulesets" && method == "GET":
