@@ -13,7 +13,7 @@ repositories it creates, which GitHub enforces no matter which tool pushes.
 |---|---|
 | Create repos (off by default; needs Administration: write), with guardrail rulesets | Anything git does: clone, fetch, push, branches, tags |
 | Open PRs; edit title/body/base, draft/ready; add labels, reviewers, assignees; comment | Merge into the default branch or another protected base (see "Merging pull requests") |
-| Merge PRs into bases that aren't protected, such as a stacked or integration branch | |
+| Merge PRs into bases that aren't protected, such as an integration branch | |
 | Read repos, PRs, diffs, reviews, CI checks, issues | Delete anything: repos, comments, labels |
 | Close/reopen PRs (close is off by default) | Change visibility, settings, collaborators, secrets, webhooks |
 | | Make arbitrary API calls (there is no `gh-agent api`) |
@@ -153,6 +153,20 @@ Exit codes: `0` ok, `1` error, `2` usage error, `3` **denied by policy**.
 Denials always say what was refused and suggest an allowed alternative. Every
 command takes `--json`.
 
+### Reading stacks and issue dependencies
+
+`gh-agent pr view` and `gh-agent pr list` show a pull request's position and
+final target when GitHub identifies it as part of a stack. For example,
+`Stack #8 (2 of 3) targets main` means the current PR is second from the
+bottom. Its own base can be a different branch. Both commands include
+`stack` in their JSON when GitHub supplies it.
+
+`gh-agent issue view` shows how many issues block this one, how many it blocks,
+and how many sub-issues are complete. Empty counts stay out of the way.
+Both `issue view --json` and `issue list --json` include GitHub's
+`issue_dependencies_summary` and `sub_issues_summary` when available.
+These details come from the existing requests and need no extra permissions.
+
 ### Creating repositories
 
 With the recommended read-only Administration permission, agents can't create
@@ -191,8 +205,8 @@ Paste this into your agent instructions (`CLAUDE.md`, `AGENTS.md`, …):
   you shouldn't try to work around it.
 - If `gh-agent` exits with code 3 ("denied"), don't look for a workaround. Say what
   you needed and ask the human.
-- `gh-agent pr merge` merges a PR into a base that isn't protected (a stacked
-  or integration branch). Merging into main or another protected base is a
+- `gh-agent pr merge` merges a PR into a base that isn't protected (for example,
+  an integration branch). Merging into main or another protected base is a
   human's job: leave that PR open. gh-agent doesn't wait for CI; check
   `gh-agent pr checks` first when it matters.
 - If a push is rejected because GitHub has newer commits: `git pull --no-rebase`,
@@ -224,9 +238,11 @@ gh-agent checked, so a commit pushed after that check makes GitHub refuse the
 merge (409) instead of merging unchecked commits. gh-agent doesn't check CI or
 approvals; GitHub enforces whatever the base branch's rulesets require.
 
-gh-agent only calls GitHub's synchronous merge endpoint. The `merge-async`
-endpoint (which accepts `bypass_rules`), merge queues, and auto-merge stay off
-the allowlist.
+gh-agent only calls GitHub's synchronous merge endpoint. It can merge an
+ordinary PR based on another feature branch. For a native GitHub stack, leave
+the merge to a human. GitHub requires `merge-async`, which can merge other
+open PRs lower in the stack and accepts `bypass_rules`. That endpoint, merge
+queues and auto-merge stay off the allowlist.
 
 ## Keeping agents off `main`
 

@@ -273,6 +273,14 @@ type PRRef struct {
 	} `json:"repo,omitempty"`
 }
 
+type PullRequestStack struct {
+	ID       int64 `json:"id,omitempty"`
+	Number   int   `json:"number,omitempty"`
+	Position int   `json:"position,omitempty"`
+	Size     int   `json:"size,omitempty"`
+	Base     PRRef `json:"base"`
+}
+
 type PullRequest struct {
 	Number         int       `json:"number"`
 	NodeID         string    `json:"node_id"`
@@ -295,6 +303,8 @@ type PullRequest struct {
 	ChangedFiles   int       `json:"changed_files,omitempty"`
 	CreatedAt      string    `json:"created_at"`
 	UpdatedAt      string    `json:"updated_at"`
+
+	Stack *PullRequestStack `json:"stack,omitempty"`
 }
 
 type Comment struct {
@@ -348,6 +358,18 @@ type Issue struct {
 	PullRequest *struct {
 		URL string `json:"url"`
 	} `json:"pull_request,omitempty"`
+
+	Dependencies *struct {
+		BlockedBy      int `json:"blocked_by"`
+		Blocking       int `json:"blocking"`
+		TotalBlockedBy int `json:"total_blocked_by"`
+		TotalBlocking  int `json:"total_blocking"`
+	} `json:"issue_dependencies_summary,omitempty"`
+	SubIssues *struct {
+		Total            int `json:"total"`
+		Completed        int `json:"completed"`
+		PercentCompleted int `json:"percent_completed"`
+	} `json:"sub_issues_summary,omitempty"`
 }
 
 type Ruleset struct {

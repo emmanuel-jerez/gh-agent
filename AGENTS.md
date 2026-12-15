@@ -23,6 +23,7 @@ The README describes gh-agent for people. These rules are for agents changing it
 
 ## Commands and policy
 
+- **Stack and issue summaries:** use the optional fields on existing reads. Keep the PR's own base distinct from the final stack target. Leave native stack merges to a human because GitHub can merge several PRs together (D0003). (Principle: cause)
 - **A command checks every capability it needs up front:** a command whose requests need several capabilities, such as `pr merge` reading the pull request (`read`) before merging (`pr_merge`), calls `require` for each before sending anything, so a missing one is refused with its name and nothing half-done. (Principle: cause)
 - **Keep the protected merge bases in `policy.AlwaysProtectedBases`:** help text, `gh-agent policy` and never-allowed text build the list from it; `example.toml` and the README name it in prose and change with it (D0001). (Principle: one-truth)
 - **Write a new policy key into `example.toml`:** `Parse` reads a file on top of `Default()`, so `TestExampleMatchesDefaults` passes even when the example leaves a key out; add the key to the `strings.Contains` checks in `TestGlob`. (Principle: watch)
