@@ -458,3 +458,16 @@ func TestShellQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestRepoCreateTradeControls(t *testing.T) {
+	f := newFakeGitHub(t)
+	f.tradeRestricted = true
+	out, errOut, code := f.run(t.TempDir(), nil, "repo", "create", "demo")
+	expectCode(t, exitError, out, errOut, code, "repo create")
+	if !strings.Contains(errOut, "451") || !strings.Contains(errOut, "blocked by trade controls") || strings.Contains(errOut, "invalid") {
+		t.Errorf("expected GitHub's trade control refusal: %s", errOut)
+	}
+	if f.repo("alice", "demo") != nil || f.sawRequest("POST /repos/alice/demo/") {
+		t.Error("repository created or protections attempted after refusal")
+	}
+}

@@ -141,7 +141,7 @@ func (c *Client) send(ctx context.Context, hc *http.Client, rq request) (*http.R
 		rq.accept = "application/vnd.github+json"
 	}
 	req.Header.Set("Accept", rq.accept)
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("X-GitHub-Api-Version", "2026-03-10")
 	req.Header.Set("User-Agent", c.ua)
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")

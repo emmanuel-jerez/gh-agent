@@ -38,7 +38,8 @@ type fakeGitHub struct {
 	// merge is checked, as if someone pushed after gh-agent read the PR.
 	pushBeforeMerge bool
 	// mergeRefusal, when set, makes every merge answer 405 with this message.
-	mergeRefusal string
+	mergeRefusal    string
+	tradeRestricted bool
 }
 
 type fakeRepo struct {
@@ -175,6 +176,9 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete {
 		f.t.Errorf("fake GitHub received a DELETE: %s", r.URL.Path)
 	}
+	if got := r.Header.Get("X-GitHub-Api-Version"); r.URL.Path != "/graphql" && got != "2026-03-10" {
+		f.t.Errorf("%s used GitHub API %q, want 2026-03-10", r.URL.Path, got)
+	}
 	if r.Header.Get("Authorization") != "Bearer test-token" {
 		writeJSON(w, 401, map[string]string{"message": "Bad credentials"})
 		return
@@ -220,6 +224,10 @@ func (f *fakeGitHub) repoJSON(rp *fakeRepo) map[string]any {
 }
 
 func (f *fakeGitHub) createRepo(w http.ResponseWriter, body []byte) {
+	if f.tradeRestricted {
+		writeJSON(w, 451, map[string]string{"message": "Repository creation blocked by trade controls"})
+		return
+	}
 	var req struct {
 		Name     string `json:"name"`
 		Private  bool   `json:"private"`
