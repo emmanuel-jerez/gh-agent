@@ -84,7 +84,14 @@ func newIssueCmd(a *app) *cobra.Command {
 				out["comments"] = cs
 			}
 			return a.emit(out, func(w io.Writer) {
-				fmt.Fprintf(w, "#%d %s [%s]\nby %s   %s\n\n%s\n", is.Number, is.Title, is.State, is.User.Login, is.HTMLURL, strings.TrimSpace(is.Body))
+				fmt.Fprintf(w, "#%d %s [%s]\nby %s   %s\n", is.Number, is.Title, is.State, is.User.Login, is.HTMLURL)
+				if d := is.Dependencies; d != nil && (d.BlockedBy > 0 || d.Blocking > 0) {
+					fmt.Fprintf(w, "Blocked by: %d   Blocking: %d\n", d.BlockedBy, d.Blocking)
+				}
+				if s := is.SubIssues; s != nil && s.Total > 0 {
+					fmt.Fprintf(w, "Sub-issues: %d/%d completed\n", s.Completed, s.Total)
+				}
+				fmt.Fprintf(w, "\n%s\n", strings.TrimSpace(is.Body))
 				for _, c := range cs {
 					fmt.Fprintf(w, "\n--- %s (%s)\n%s\n", c.User.Login, c.CreatedAt, strings.TrimSpace(c.Body))
 				}

@@ -458,3 +458,62 @@ func TestShellQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestRepoCreateTradeControls(t *testing.T) {
+	f := newFakeGitHub(t)
+	f.tradeRestricted = true
+	out, errOut, code := f.run(t.TempDir(), nil, "repo", "create", "demo")
+	expectCode(t, exitError, out, errOut, code, "repo create")
+	if !strings.Contains(errOut, "451") || !strings.Contains(errOut, "blocked by trade controls") || strings.Contains(errOut, "invalid") {
+		t.Errorf("expected GitHub's trade control refusal: %s", errOut)
+	}
+	if f.repo("alice", "demo") != nil || f.sawRequest("POST /repos/alice/demo/") {
+		t.Error("repository created or protections attempted after refusal")
+	}
+}
+
+func TestPRStack(t *testing.T) {
+	for _, args := range [][]string{{"pr", "view", "1"}, {"pr", "list"}} {
+		t.Run(args[1], func(t *testing.T) {
+			f := newFakeGitHub(t)
+			clone, rp := mergeSetup(t, f, "feature/base")
+			rp.pulls[0].Stack = map[string]any{
+				"number": 8, "position": 2, "size": 3, "id": 42,
+				"base": map[string]string{"ref": "main", "sha": "abc"},
+			}
+			out, errOut, code := f.run(clone, nil, args...)
+			expectCode(t, 0, out, errOut, code, args[1])
+			if !strings.Contains(out, "Stack #8 (2 of 3) targets main") {
+				t.Errorf("missing stack context: %s", out)
+			}
+			out, errOut, code = f.run(clone, nil, append(args, "--json")...)
+			expectCode(t, 0, out, errOut, code, args[1])
+			for _, field := range []string{`"stack": {`, `"number": 8`, `"position": 2`, `"size": 3`, `"ref": "main"`, `"sha": "abc"`} {
+				if !strings.Contains(out, field) {
+					t.Errorf("missing %s in %s", field, out)
+					break
+				}
+			}
+		})
+	}
+}
+
+func TestIssueSummaries(t *testing.T) {
+	f := newFakeGitHub(t)
+	clone := setupClone(t, f, "demo")
+	out, errOut, code := f.run(clone, nil, "issue", "view", "90")
+	expectCode(t, 0, out, errOut, code, "issue view")
+	for _, line := range []string{"Blocked by: 2", "Blocking: 3", "Sub-issues: 4/7 completed"} {
+		if !strings.Contains(out, line) {
+			t.Errorf("missing %q in %s", line, out)
+		}
+	}
+	out, errOut, code = f.run(clone, nil, "issue", "view", "90", "--json")
+	expectCode(t, 0, out, errOut, code, "issue view --json")
+	for _, field := range []string{`"issue_dependencies_summary": {`, `"blocked_by": 2`, `"total_blocking": 6`, `"sub_issues_summary": {`, `"percent_completed": 57`} {
+		if !strings.Contains(out, field) {
+			t.Errorf("missing %s in %s", field, out)
+			break
+		}
+	}
+}

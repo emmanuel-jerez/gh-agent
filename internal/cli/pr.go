@@ -519,7 +519,7 @@ base branch's rulesets require.`,
 			}
 			res, err := gh.MergePull(ctx, owner, repo, n, chosen, pr.Head.SHA)
 			if err != nil {
-				return explainMergeError(err, n, chosen)
+				return explainMergeError(err, n, chosen, pr.Stack)
 			}
 			if !res.Merged {
 				return &hintError{fmt.Sprintf("GitHub did not merge pull request #%d: %s", n, res.Message), ""}
@@ -560,7 +560,7 @@ func chooseMergeMethod(r *github.Repo, want string) (string, error) {
 }
 
 // explainMergeError adds what to do next to GitHub's refusals of a merge.
-func explainMergeError(err error, n int, method string) error {
+func explainMergeError(err error, n int, method string, stack *github.PullRequestStack) error {
 	var ae *github.APIError
 	if !errors.As(err, &ae) {
 		return err
@@ -569,12 +569,16 @@ func explainMergeError(err error, n int, method string) error {
 	case http.StatusConflict:
 		return &hintError{fmt.Sprintf("GitHub refused to merge pull request #%d: %s (its head changed after gh-agent checked it, so nothing was merged)", n, ae.Message), "look at the new commits, then run gh-agent pr merge again"}
 	case http.StatusMethodNotAllowed:
+		msg := fmt.Sprintf("GitHub refused to %s pull request #%d: %s", method, n, ae.Message)
+		if stack != nil {
+			return &hintError{msg, "gh-agent cannot merge a GitHub stack. Ask a human to review the stack and merge it on GitHub"}
+		}
 		hint := "if it has conflicts, update the branch and push; "
 		if method == "rebase" {
 			hint += "if a rebase can't apply, try --method squash; "
 		}
 		hint += "a ruleset on the base may also require checks, approvals, linear history, a merge queue, or another --method"
-		return &hintError{fmt.Sprintf("GitHub refused to %s pull request #%d: %s", method, n, ae.Message), hint}
+		return &hintError{msg, hint}
 	}
 	return err
 }
@@ -630,6 +634,9 @@ func newPRViewCmd(a *app) *cobra.Command {
 				}
 				fmt.Fprintf(w, "#%d %s [%s]\n", pr.Number, pr.Title, state)
 				fmt.Fprintf(w, "%s -> %s   by %s   %s\n", pr.Head.Ref, pr.Base.Ref, pr.User.Login, pr.HTMLURL)
+				if pr.Stack != nil {
+					fmt.Fprintln(w, stackText(pr.Stack))
+				}
 				if pr.Mergeable != nil {
 					fmt.Fprintf(w, "Mergeable: %s (%s)   +%d -%d in %d files, %d commits\n", check(*pr.Mergeable), pr.MergeableState, pr.Additions, pr.Deletions, pr.ChangedFiles, pr.Commits)
 				}
@@ -706,7 +713,11 @@ func newPRListCmd(a *app) *cobra.Command {
 					if pr.Draft {
 						tag = "draft"
 					}
-					fmt.Fprintf(w, "#%-5d %-7s %-50s %s\n", pr.Number, tag, firstLine(pr.Title, 50), pr.Head.Ref)
+					fmt.Fprintf(w, "#%-5d %-7s %-50s %s", pr.Number, tag, firstLine(pr.Title, 50), pr.Head.Ref)
+					if pr.Stack != nil {
+						fmt.Fprint(w, "   ", stackText(pr.Stack))
+					}
+					fmt.Fprintln(w)
 				}
 				if len(prs) == 0 {
 					fmt.Fprintf(w, "No %s pull requests.\n", state)

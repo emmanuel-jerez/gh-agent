@@ -222,6 +222,21 @@ func TestPRMergeReportsGitHubRefusals(t *testing.T) {
 		expectRefusedByGitHub(t, f, rp, baseBefore)
 	})
 
+	t.Run("native stack", func(t *testing.T) {
+		f := newFakeGitHub(t)
+		clone, rp := mergeSetup(t, f, "feature/base")
+		rp.pulls[0].Stack = map[string]any{"base": map[string]string{"ref": "main", "sha": "abc"}}
+		f.mergeRefusal = "Cannot merge a stacked pull request"
+		baseBefore := f.refSHA("alice", "demo", "feature/base")
+
+		out, errOut, code := f.run(clone, nil, "pr", "merge", "1")
+		expectCode(t, exitError, out, errOut, code, "pr merge in a stack")
+		if !strings.Contains(errOut, f.mergeRefusal) || !strings.Contains(errOut, "human") || strings.Contains(errOut, "--method") {
+			t.Errorf("expected GitHub's reason and a human handoff: %s", errOut)
+		}
+		expectRefusedByGitHub(t, f, rp, baseBefore)
+	})
+
 	t.Run("rebase refused", func(t *testing.T) {
 		f := newFakeGitHub(t)
 		clone, rp := mergeSetup(t, f, "stack/base")
